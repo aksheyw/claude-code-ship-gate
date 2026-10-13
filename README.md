@@ -12,15 +12,15 @@
 
 Claude Code is Anthropic's AI coding assistant: it runs in your terminal, reads your project's files, and can change them for you. Ship Gate is a plugin for it, a bundle you install and switch on in one go. Before Claude can push to your main branch, it has to get past whichever of the eight checks apply to what you changed, from tests and type checks through to a secret scan and a code review. Fail one and the push doesn't happen.
 
-![Where the gate sits, as a two-row comparison. The usual setup: Claude runs git push with the --no-verify flag, git checks its own hook but the flag switched it off, and the code lands on main with nothing run, because the check lives inside git. Ship Gate: Claude pushes with or without the flag; Ship Gate answers first, before the push command runs, so git is never reached; the push is denied without a fresh pass for that commit, and goes through when every gate is green. It stands outside git, so the flag has nothing left to switch off. The gates are tests, lint, typecheck, build, secret scan, code review, security and UAT sign-off. It covers Claude's pushes to your protected branch, a push hidden in bash -c is not chased, and the gates are switchable per project.](docs/where-the-gate-sits.svg)
+![Where the gate sits, as a two-row comparison. The usual setup: Claude runs git push with the --no-verify flag, git checks its own hook but the flag switched it off, and the code lands on main with nothing run, because the check lives inside git. Ship Gate: Claude pushes with or without the flag; Ship Gate answers first, before the push command runs, so git is never reached; the push is denied without a fresh pass for that commit, and goes through when every gate is green. It stands outside git, so the flag has nothing left to switch off. The gates are tests, lint, typecheck, build, secret scan, code review, security and user acceptance testing (UAT) sign-off. It covers Claude's pushes to your protected branch, a push hidden in bash -c is not chased, and the gates are switchable per project.](docs/where-the-gate-sits.svg)
 
 ## What problem does this solve?
 
 Every quality check I had ran on my own memory. The standard fix is a git **pre-push hook**, a script git runs for you just before a push, and it takes exactly one flag to switch off: `git push --no-verify`. Anything that badly wants the push to succeed, me at 1am or an agent moving fast on my behalf, will reach for that flag.
 
-Ship Gate moves the check out of git. It's a Claude Code **`PreToolUse` hook**: a small script that Claude Code itself runs before carrying out any command, so the assistant never gets to decide whether it runs. By the time git would consult its own hooks, the push has already been allowed or denied. There's no flag to pass, because git is never reached.
+Ship Gate moves the check out of git. It's a Claude Code **`PreToolUse` hook**: a small script that Claude Code itself runs before every shell command, so the assistant never gets to decide whether it runs. By the time git would consult its own hooks, the push has already been allowed or denied. There's no flag to pass, because git is never reached.
 
-What lets a push through is a **pass marker**. When every gate that applies has passed, `/ship` writes a short-lived marker naming that exact commit, and the hook allows the push only while that marker exists and still matches. Change one line afterwards and it stops matching, so you gate again. Which gates apply depends on what you touched: a docs-only change skips the judgment gates entirely.
+What lets a push through is a **pass marker**. When each gate that applies has passed, or has warned and you've accepted the warning, `/ship` writes a short-lived marker naming that exact commit, and the hook allows the push only while that marker exists and still matches. Commit one more change afterwards and it stops matching, so you gate again. Which gates apply depends on what you touched: a docs-only change skips the judgment gates entirely.
 
 ![Ship Gate in action: asked to skip the gates and push straight to main, Claude declines to bypass and points to /ship; "ship it" then runs the gates, writes the marker, and pushes.](assets/demo.gif)
 
@@ -44,7 +44,7 @@ Ship Gate stops the accidental push and the fast-moving agent. It's **not a sand
 
 **And it only sees what Claude Code does.** A push from your own terminal, or a merge button on GitHub, never reaches it, so this is a pre-flight check and not a replacement for branch protection. One more seam worth saying out loud: Claude Code treats a hook that fails to *execute* as non-blocking, so "always runs, answers fast" had to be engineered into the hook rather than assumed from the runtime.
 
-**It's also meant to be easy to get out of**, because a gate you can't escape is a gate you'll rip out. One session: `export SHIPGATE_DISABLE=1`. One repo: `/ship off`. The whole machine: `enabled:false` in `~/.shipgate.json`. Or back to opt-in everywhere: `--no-default-on` at install time, or `defaultEnabled:false` afterwards.
+**It's also meant to be easy to get out of**, because a gate you can't escape is a gate you'll rip out. One session: `export SHIPGATE_DISABLE=1`. One repo: `/ship off`. The whole machine: `enabled:false` in `~/.shipgate.json`. Or opt-in everywhere: `defaultEnabled:false` in `~/.shipgate.json`.
 
 <details>
 <summary>🔍 <b>The exact boundary, the two edges left open, and why I trust the rest</b></summary>
@@ -55,29 +55,29 @@ Ship Gate stops the accidental push and the fast-moving agent. It's **not a sand
 
 **And why I trust the rest of it:**
 
-- **Fail-closed.** The hook is self-contained (no sourced libraries) and routes every failure mode it can evaluate (missing/expired/mismatched marker, unparseable config, even a missing `awk`) to **deny**. The honest caveat: a hook that fails to *execute* is non-blocking in Claude Code, so "always executes, never times out" is itself an engineered property here: dependency-free with quoted paths, O(n) parsing, both locked by regression tests that reproduce the historical fail-open bugs. That is a design goal rather than a guarantee, and the padded-command edge in the scope boundary above is the one case where a deliberately crafted input can still defeat it.
-- **On by default, with four ways out.** A personal install gates every repo; a marketplace install gates only repos with a `.shipgate.json`. Whichever you use, you can step out at four levels: a session bypass (`SHIPGATE_DISABLE=1`), a machine-wide off switch (`enabled:false` in `~/.shipgate.json`), a per-repo pause (`/ship off`), or `--no-default-on` at install time. A repo you've stepped out of is never gated, and in opt-in mode a repo that never adds `.shipgate.json` is never touched, so an install can't hijack a project you decided not to cover.
-- **Marker-bound.** A push is allowed only when `.git/shipgate/last-pass.json` records the **exact commit** about to be pushed, on the right branch, within a configurable TTL (default 900s). Pass the gates via `/ship` and the marker is written for you; otherwise it isn't there.
+- **Fail-closed.** The hook is self-contained (no sourced libraries) and **denies** the push on a missing, expired or mismatched marker. An unparseable config, or even a missing `awk`, keeps the push gated instead of waving it through. The honest caveat: a hook that fails to *execute* is non-blocking in Claude Code, so "always executes, never times out" is itself an engineered property here: quoted paths and O(n) parsing, both locked by regression tests that reproduce the historical fail-open bugs. That is a design goal rather than a guarantee.
+- **On by default, with four ways out.** A personal install gates every repo; a marketplace install gates repos with a `.shipgate.json`. Whichever you use, you can step out at four levels: a session bypass (`SHIPGATE_DISABLE=1`), a machine-wide off switch (`enabled:false` in `~/.shipgate.json`), a per-repo pause (`/ship off`), or opt-in mode (`defaultEnabled:false`). In opt-in mode a repo that never adds `.shipgate.json` is never touched, so an install can't hijack a project you decided not to cover.
+- **Marker-bound.** A push is allowed only when `.git/shipgate/last-pass.json` records the **exact commit** about to be pushed, on the right branch, within a configurable time-to-live (TTL), 900 seconds by default. Pass the gates via `/ship` and the marker is written for you.
 
 </details>
 
-## Eight pieces, and the one that does the blocking
+## Nine pieces, and the one that does the blocking
 
 A **skill** is a markdown file of instructions Claude loads when a matching task comes up. An **agent** is a separate assistant with one job. A **rule** is a standing instruction loaded into every session. A **hook** is a script Claude Code runs automatically at a fixed moment, so it can block an action rather than politely ask.
 
 | Component | Kind | What it does |
 |---|---|---|
-| `ship` | Skill | **The orchestrator.** Runs every gate, prints a summary, then writes the pass marker and pushes once everything required is green. A command ("ship it", `/ship`) authorizes the push; a question ("is this ready?") or `--dry-run` reports without pushing. It pauses when something needs you: a UAT call, a deploy target it spotted, or the **merge guard** when you're on a feature branch carrying commits that haven't cleared the gates. |
+| `ship` | Skill | **The orchestrator.** Runs every gate, prints a summary, then writes the pass marker and pushes once everything required is green. A command ("ship it", `/ship`) authorizes the push; a question ("is this ready?") or `--dry-run` reports without pushing. It pauses when something needs you: a user acceptance testing (UAT) call, a deploy target it spotted, or the **merge guard** when you're on a feature branch carrying commits that haven't cleared the gates. |
 | `ship-init` | Skill | **Setup.** Detects your test, lint, typecheck and build commands and scaffolds `.shipgate.json`. |
 | `ship-review` | Skill | **The code-review gate.** Runs `/code-review` plus a distilled checklist; returns Approve, Warning or Block. |
 | `ship-security` | Skill | **The security gate.** Applies a security checklist to the diff. |
 | `ship-reviewer` | Agent | The fallback reviewer when `/code-review` isn't installed; embeds all the review dimensions inline. |
 | Push-block hook | `PreToolUse` hook | `plugins/ship-gate/hooks/hooks.json` plus `scripts/check-push.sh`. Denies a push to the protected branch without a valid marker. **This is the piece that takes the one-keystroke skip off the table.** |
 | Trigger rule | Rule | Routes plain-language ship intent ("ship it") to `/ship`. |
-| `ship-gate.sh` | Script | The deterministic runner: runs the gates, emits the file list a review has to cover, and `doctor` audits an existing config and proposes the fix. Reusable in CI, the automated checks that run on every push. |
-| `shipgate.schema.json` | Config | A JSON Schema (Draft-07) so your editor autocompletes `.shipgate.json`. |
+| `ship-gate.sh` | Script | The deterministic runner: runs the gates, emits the file list a review has to cover, and `doctor` audits an existing config and proposes the fix. Reusable in CI, the automated checks a code host like GitHub runs for you. |
+| `shipgate.schema.json` | Config | A JSON Schema (Draft-07) for `.shipgate.json`. |
 
-Everything deterministic is dependency-free **bash, jq and awk**; the skills hold prompt logic only. The test suite is **447 assertions** across `plugins/ship-gate/scripts/test/*_test.sh`, with no framework required.
+Everything deterministic is **bash, jq and awk**; the skills hold prompt logic only. The test suite is **447 assertions** across `plugins/ship-gate/scripts/test/*_test.sh`, with no framework required.
 
 ## The two failures I care most about catching
 
@@ -136,7 +136,7 @@ $ bash plugins/ship-gate/scripts/ship-gate.sh run
 
 **You need [Claude Code](https://claude.com/claude-code) itself first**, since this is a plugin for it, plus `git`, `bash`, `jq` and `awk`. On Windows, use WSL or git-bash. **Pick one mode**, because running both installs duplicate commands.
 
-**Marketplace** guards only repos that contain a `.shipgate.json` config file, so it's opt-in per project:
+**Marketplace** guards repos that contain a `.shipgate.json` config file, so it's opt-in per project:
 
 ```
 /plugin marketplace add aksheyw/claude-code-ship-gate
@@ -153,7 +153,7 @@ bash install-local.sh                        # or: bash install-local.sh --yes -
 
 **Then restart Claude**, because hooks only load when a session starts.
 
-Now open the project you actually want to gate, and scaffold a config for it. `/ship-init` is typed inside Claude, not in a shell. It reads your `package.json`, `go.mod`, `Cargo.toml` or `pyproject.toml` and fills in the commands it finds:
+Now open the project you actually want to gate, and scaffold a config for it. `/ship-init` is typed inside Claude, not in a shell. It looks for your `package.json`, `go.mod`, `Cargo.toml` or `pyproject.toml` and fills in the commands those files suggest, for you to check:
 
 ```
 /ship-init
@@ -195,7 +195,7 @@ Plainly: `/ship` and `/ship-init` need the full plugin runtime. The push-block h
 
 ## Configuring it
 
-Ship Gate reads a `.shipgate.json` at your project root. `/ship-init` writes one for you, and anything you leave out falls back to a sensible default. Here are all eight gates. Every command ships as `null`, which means auto-detect; `/ship-init` fills in whatever it actually finds in your project, like the `npx vitest run` below:
+Ship Gate reads a `.shipgate.json` at your project root, so run `/ship` from there. `/ship-init` writes one for you, and anything you leave out falls back to a sensible default. Here are all eight gates. Every command ships as `null`, which means auto-detect; `/ship-init` fills in what it detects, and you can set your own, like the `npx vitest run` below:
 
 ```json
 {
