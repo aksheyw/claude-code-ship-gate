@@ -27,7 +27,7 @@ reports WITHOUT pushing.
 - Branch: !`git rev-parse --abbrev-ref HEAD`
 - Status: !`git status --short`
 - Protected branch: !`bash "${CLAUDE_PLUGIN_ROOT}/scripts/ship-gate.sh" protected-branch . 2>/dev/null || echo main`
-- Changed vs protected: !`B=$(bash "${CLAUDE_PLUGIN_ROOT}/scripts/ship-gate.sh" protected-branch . 2>/dev/null || echo main); git diff "$B"...HEAD --name-only 2>/dev/null || git diff HEAD --name-only`
+- Changed vs protected: !`bash "${CLAUDE_PLUGIN_ROOT}/scripts/ship-gate.sh" changed-files . 2>/dev/null`
 - Files in this change (coverage denominator): !`bash "${CLAUDE_PLUGIN_ROOT}/scripts/ship-gate.sh" changed-files . 2>/dev/null | wc -l | tr -d ' '`
 - Project config: !`cat .shipgate.json 2>/dev/null || echo "(none, using auto-detected defaults; suggest /ship-gate:ship-init)"`
 - Ship-gate gating: !`bash "${CLAUDE_PLUGIN_ROOT}/scripts/ship-gate.sh" status . 2>/dev/null || echo on`
@@ -195,7 +195,7 @@ reports WITHOUT pushing.
      never leave a conflicted or partial state, never `--force`.** HEAD is now the merge commit.
    - **Write the marker now** (every REQUIRED gate passed: the only way we reach here):
      `bash "${CLAUDE_PLUGIN_ROOT}/scripts/ship-gate.sh" write-marker . <hotfix-bool>` (`true` under `--hotfix`, else
-     `false`). It records the **resolved protected branch + that branch's tip commit** (the commit a
+     `false`). It first re-runs the secret scan on the exact commits the push will send; if that exits non-zero, **STOP, report it, and do not push** (no marker is written). It then records the **resolved protected branch + that branch's tip commit** (the commit a
      `git push origin <protected>` will land: NOT the checked-out HEAD), in the repo's **shared (common)
      git-dir**, so the push-block hook honors it from any linked worktree. On `<protected>` directly its tip
      is HEAD; after a feature-branch merge its tip is the merge commit: either way the marker matches the

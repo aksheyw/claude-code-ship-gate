@@ -5,6 +5,42 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.5.7] - 2026-10-27
+
+### Fixed
+- **The secret scan now checks the commits a push will send.** Before, it read only staged and unstaged
+  changes. A key committed before `/ship` ran was never scanned. A large diff could also turn a real match
+  into a pass. Both were reproduced on 0.5.6.
+- **The scan runs again right before the pass marker is written.** It checks exactly what
+  `git push origin <protected branch>` will send. If it finds a key, or cannot finish, no marker is written
+  and `/ship` stops.
+- **A scan that cannot finish never reads as clean.** Any git, file or temp-file failure exits 2. A
+  `git replace` ref can no longer hide a commit the push still sends.
+- **A brand-new repo with no commits can run `/ship`.** The scan no longer exits with an error there.
+- **The scan no longer moves your `refs/remotes/origin/*`.** It fetches into its own namespace.
+- **The code-review file list now counts unpushed commits on the protected branch.** Run from `main` with
+  commits not yet pushed, it listed only the uncommitted files. One real push carried 45 files and the list
+  showed 4, so the review covered "4 of 4" and called itself complete. It now lists every commit no remote copy
+  of the protected branch has, whatever the remote is called. On a first push, that is the whole history.
+
+### Changed
+- **A block names the file and line, never the value.** After each match the scan prints where it found it:
+  the commit, staged, unstaged or untracked file, and the line for untracked files. A place name that itself
+  looks like a key is hidden.
+- More token formats are recognised.
+
+### Known limits
+- A push with `push.recurseSubmodules=on-demand` can send submodule commits the scan did not read.
+- The pass marker does not record which remote it was written for.
+- A file git treats as binary (marked binary or `-diff` in `.gitattributes`, or with a NUL byte near its start)
+  shows only "Binary files differ", so a key inside it is not scanned.
+- There is no allowlist for test fixtures that hold fake keys.
+- A commit that lands between the scan and the marker write is not scanned.
+- The scan compares against the remote named `origin`. In a repo without one, it reads every commit as new and can
+  block on a key that is already pushed. It fails closed.
+
+---
+
 ## [0.5.6] - 2026-07-23
 
 ### Changed

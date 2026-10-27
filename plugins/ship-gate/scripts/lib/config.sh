@@ -86,6 +86,51 @@ sg_change_base(){ local dir="$1" p base head
   base=$(git -C "$dir" merge-base "$p" HEAD 2>/dev/null) || { echo ""; return 0; }
   [ -n "$base" ] && [ "$base" != "$head" ] && { printf '%s\n' "$base"; return 0; }
   echo ""; }
+# sg_push_base <dir> — sg_change_base, plus the case it cannot see: HEAD sitting ON the protected branch
+# with commits that have not been pushed yet.
+#
+# WHY (a production project, 2026-08-15): /ship ran from `main` with six unpushed commits. sg_change_base asks
+# for `merge-base <protected> HEAD`, which IS HEAD when you are on the protected branch, so the `!= head`
+# guard returns "" and the committed range vanishes. The manifest then described only the dirty worktree:
+# it reported FOUR files (two untracked strays and one modified doc) for a push that carried FORTY-FIVE,
+# sixteen of them on the money path. The gate printed `4/4 files reviewed` and was, by its own definition,
+# complete. A manifest that under-reports fails silently and looks clean.
+#
+# The right base there is whatever the PROTECTED BRANCH IS ABOUT TO GAIN. It is tempting to diff against
+# a single guessed ref — the branch's `@{upstream}`, or `origin/<protected>` — and a first version of this
+# did. A red-team pass (2026-08-16) broke all three guesses: an upstream tracking some OTHER branch that
+# already contains HEAD collapsed the manifest to empty and hid two committed payment files; a remote not
+# named `origin` hid everything; and the FIRST push of a new repo, where no protected remote ref exists
+# yet, hid the entire history. Each failure returned an EMPTY manifest, which is the dangerous direction.
+#
+# So ask git the question directly instead: `rev-list HEAD --not --remotes=*/<protected>` is exactly the
+# set of commits no remote copy of the protected branch has. The base is the PARENT of the oldest of them.
+# No remote copy anywhere (a first push) => the empty tree, so every tracked file is listed, because on a
+# first push the whole history is what ships. The `*/` glob spans every remote, so the remote's name never
+# matters. Nothing here changes the feature-branch path — sg_change_base is consulted first and wins
+# whenever it resolves.
+#
+# DELIBERATELY SEPARATE from sg_change_base, which sg_suite_in_scope also uses: there, "" means fail-safe
+# RUN EVERY when-suite, and on the protected branch that is the SAFE direction. Narrowing it here would
+# convert "run everything" into "run only what matched", which is a silent-skip risk in exchange for
+# nothing. The manifest wants the true denominator; the suite scoper wants to err toward running more.
+#
+# NO REMOTE AT ALL => "" and the caller falls back to the worktree. A repo with no remote cannot push, so
+# there is nothing to be the denominator OF, and listing its whole history would be noise on every /ship.
+# Nothing unpushed, unborn HEAD, or not a repo => "" the same way. bash-3.2-safe: no mapfile, and every
+# command substitution is guarded so `set -euo pipefail` cannot abort a function documented to always
+# exit 0.
+sg_push_base(){ local dir="$1" base p oldest parent
+  base=$(sg_change_base "$dir"); [ -n "$base" ] && { printf '%s\n' "$base"; return 0; }
+  git -C "$dir" rev-parse --verify --quiet HEAD >/dev/null 2>&1 || { echo ""; return 0; }
+  [ -n "$(git -C "$dir" remote 2>/dev/null || true)" ] || { echo ""; return 0; }
+  p=$(sg_protected_branches "$dir" | head -1); [ -n "$p" ] || { echo ""; return 0; }
+  oldest=$(git -C "$dir" rev-list HEAD --not "--remotes=*/$p" 2>/dev/null | tail -1) || oldest=""
+  [ -n "$oldest" ] || { echo ""; return 0; }
+  parent=$(git -C "$dir" rev-parse --verify --quiet "${oldest}^" 2>/dev/null) || parent=""
+  if [ -n "$parent" ]; then printf '%s\n' "$parent"
+  else git -C "$dir" hash-object -t tree /dev/null 2>/dev/null || echo ""; fi
+  return 0; }
 # sg_changed_files <dir> — the AUTHORITATIVE list of files in the change being shipped, one path per line,
 # computed in bash from git rather than from a model's reading of the diff.
 #
@@ -101,10 +146,12 @@ sg_change_base(){ local dir="$1" p base head
 # brand-new untracked file is part of what ships and must be reviewed. core.quotePath=false keeps
 # non-ASCII paths byte-exact (git would otherwise emit "caf\303\251.js", which a reviewer cannot match
 # against the real diff). Ignored files are excluded by --exclude-standard / git's own rules.
+#
+# ON THE PROTECTED BRANCH it uses sg_push_base, not sg_change_base — see that function for why.
 sg_changed_files(){ local dir="$1" root base
   root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || { return 0; }
   [ -n "$root" ] || return 0
-  base=$(sg_change_base "$dir")
+  base=$(sg_push_base "$dir")
   { [ -n "$base" ] && git -C "$root" -c core.quotePath=false diff --name-only "$base" HEAD 2>/dev/null
     git -C "$root" -c core.quotePath=false diff --name-only 2>/dev/null
     git -C "$root" -c core.quotePath=false diff --cached --name-only 2>/dev/null

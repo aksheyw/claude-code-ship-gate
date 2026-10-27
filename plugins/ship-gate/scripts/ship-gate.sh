@@ -81,7 +81,23 @@ case "$cmd" in
   # checked-out branch — so a /ship from a linked worktree on a feature branch records the protected
   # branch + its tip (the commit that will land), matching the hook's push TARGET. sg_marker_write reads
   # that branch's local ref, so it works whether the protected branch is checked out here or in the primary.
-  write-marker) sg_marker_write "$dir" "$(sg_protected_branches "$dir" | head -1)" "${3:-false}" ;;
+  # v0.5.7: re-scan the EXACT commits the push will send before blessing them (--marker), so a key committed after
+  # `run` cannot ride a valid marker. Skipped when secretScan is exactly disabled, or when /ship is off (the hook
+  # needs no marker then). A config read failure counts as enabled: fail closed. The marker is NOT written on failure.
+  # The config is read at the repo ROOT: from a subdirectory, sg_config_get "$dir" finds no .shipgate.json and
+  # falls back to defaults, which re-enabled a gate the repo had switched off.
+  write-marker)
+    wr=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || wr="$dir"
+    ss=$(sg_config_get "$wr" '.gates.secretScan.enabled' 2>/dev/null) || ss="true"
+    if [ "$ss" != "false" ] && ! { s=$(sg_disabled_sentinel "$dir"); [ -n "$s" ] && [ -f "$s" ]; }; then
+      rc=0; ( cd "$dir" && bash "$HERE/secret-scan.sh" --marker ) || rc=$?
+      if [ "$rc" -ne 0 ]; then
+        if [ "$rc" = 1 ]; then echo "ship-gate: marker NOT written: secret found in the commits this push would send" >&2
+        else echo "ship-gate: marker NOT written: could not read what this push would send (secret scan exit $rc)" >&2; fi
+        exit "$rc"
+      fi
+    fi
+    sg_marker_write "$wr" "$(sg_protected_branches "$wr" | head -1)" "${3:-false}" ;;   # the ROOT's branch, as the scan used
   protected-branch) sg_protected_branches "$dir" | head -1 ;;
   # The deterministic file-coverage manifest for the shipped change (one path per line). /ship requires the
   # codeReview gate to account for every path here before it may go green, so a judgment gate can no longer

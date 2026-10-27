@@ -88,4 +88,87 @@ H=$(mk); git -C "$H" checkout -qb feature
 hrc=0; bash "$SG" changed-files "$H" >/dev/null || hrc=$?
 assert_eq "$hrc" "0" "changed-files: always exits 0 — it reports scope, it does not gate"
 
+# --- ON THE PROTECTED BRANCH ITSELF, committed-but-unpushed work MUST be listed (2026-08-15, a production project
+# --- S173: /ship ran from `main` with 6 unpushed commits and the manifest returned 4 files for a push
+# --- that carried 45, sixteen of them on the money path. `merge-base main HEAD` == HEAD when you ARE on
+# --- main, so the committed range collapsed to empty and only the dirty worktree was left. The push
+# --- target — the protected branch's REMOTE ref — is the right base there. The gate reported 4/4 files
+# --- and was, by its own definition, complete. --------------------------------------------------------
+mk_with_remote(){ local d r; d=$(mk); r=$(mktemp -d)
+  git -C "$r" init -q --bare
+  git -C "$d" remote add origin "$r"
+  git -C "$d" push -q origin main 2>/dev/null
+  git -C "$d" branch --set-upstream-to=origin/main main >/dev/null 2>&1 || true
+  printf '%s\n' "$d"; }
+
+# --- SIX unpushed commits, not one. A one-commit fixture cannot tell the push target apart from
+# --- `HEAD~1`, and a red-team pass (2026-08-16) made three deliberately wrong implementations —
+# --- base=HEAD~1, a hardcoded origin/main, base=root-commit — score a full green on the one-commit
+# --- version of this test. S173's real shape was SIX commits, so that is what the fixture uses. -------
+P=$(mk_with_remote)
+mkdir -p "$P/src"
+: > "$P/src/already-shipped.js"; commit_on "$P" "shipped earlier"
+git -C "$P" push -q origin main; git -C "$P" fetch -q origin
+for i in 1 2 3 4 5 6; do : > "$P/src/money$i.js"; commit_on "$P" "unpushed commit $i"; done
+outP=$(bash "$SG" changed-files "$P")
+for i in 1 2 3 4 5 6; do
+  assert_contains "$outP" "src/money$i.js" "changed-files: unpushed commit $i of 6 on the PROTECTED branch is listed"
+done
+# over-reporting is a failure too: a manifest listing the whole history is unreviewable, and it trains
+# the reviewer to ignore the list. History already on the protected remote ref must NOT reappear.
+case "$outP" in *already-shipped.js*) assert_eq "listed-history" "excluded" "changed-files: already-pushed history is not re-listed on the protected branch";; *) : ;; esac
+
+# --- and the unpushed range composes with the dirty worktree rather than replacing it -------------------
+Q=$(mk_with_remote)
+: > "$Q/committed.js"; commit_on "$Q" "unpushed commit"
+: > "$Q/untracked.js"
+outQ=$(bash "$SG" changed-files "$Q")
+assert_contains "$outQ" "committed.js" "changed-files: unpushed commit counted alongside the worktree"
+assert_contains "$outQ" "untracked.js" "changed-files: worktree still counted when an unpushed range exists"
+
+# --- on the protected branch with NOTHING unpushed, a clean repo still lists nothing (no phantom range) -
+R=$(mk_with_remote)
+rrc=0; outR=$(bash "$SG" changed-files "$R") || rrc=$?
+assert_eq "$rrc" "0" "changed-files: protected branch in sync with its remote exits 0"
+assert_eq "$outR" "" "changed-files: protected branch in sync with its remote lists nothing"
+
+# --- a repo on the protected branch with NO remote at all must not crash and must still list the worktree
+S=$(mk)
+: > "$S/local-only.js"
+src=0; outS=$(bash "$SG" changed-files "$S") || src=$?
+assert_eq "$src" "0" "changed-files: no-remote repo on the protected branch exits 0"
+assert_contains "$outS" "local-only.js" "changed-files: no-remote repo still lists its worktree"
+
+# --- the upstream may track a branch that ALREADY CONTAINS HEAD while the protected remote ref does
+# --- not. Anchoring on `@{upstream}` collapses the manifest to empty there and hides committed
+# --- money-path files — the S173 failure reached through the new code path (red team F2). The base
+# --- must come from what is on NO remote ref, never from one guessed ref. ----------------------------
+U=$(mk_with_remote)
+: > "$U/api-payment.js"; commit_on "$U" "payment work"
+: > "$U/api-webhook.js"; commit_on "$U" "webhook work"
+git -C "$U" push -q origin main:refs/heads/pr-1            # the work IS on the remote, under another name
+git -C "$U" fetch -q origin
+git -C "$U" branch --set-upstream-to=origin/pr-1 main >/dev/null 2>&1 || true
+outU=$(bash "$SG" changed-files "$U")
+assert_contains "$outU" "api-payment.js" "changed-files: upstream tracking another branch does not hide committed files"
+assert_contains "$outU" "api-webhook.js" "changed-files: every file stays visible when upstream != protected ref"
+
+# --- FIRST ship of a new repo: the remote exists, the protected ref has never been pushed. There is no
+# --- ref to diff against, so the whole history is what ships and every tracked file must be listed
+# --- (red team F3). Under-reporting here is the same silent false all-clear. ------------------------
+V=$(mk); R=$(mktemp -d); git -C "$R" init -q --bare; git -C "$V" remote add origin "$R"
+mkdir -p "$V/api"; : > "$V/api/payment.js"; : > "$V/api/webhook.js"; commit_on "$V" "first ship"
+outV=$(bash "$SG" changed-files "$V")
+assert_contains "$outV" "api/payment.js" "changed-files: first push to a never-pushed protected ref lists its files"
+assert_contains "$outV" "api/webhook.js" "changed-files: first push lists every tracked file, not just the worktree"
+
+# --- the remote need not be called origin. Hardcoding `origin/<protected>` hides everything here. ----
+W=$(mk); RW=$(mktemp -d); git -C "$RW" init -q --bare; git -C "$W" remote add upstream "$RW"
+: > "$W/base.js"; commit_on "$W" base
+git -C "$W" push -q upstream main; git -C "$W" fetch -q upstream
+: > "$W/after-push.js"; commit_on "$W" "unpushed"
+outW=$(bash "$SG" changed-files "$W")
+assert_contains "$outW" "after-push.js" "changed-files: a remote not named origin still anchors the manifest"
+case "$outW" in *base.js*) assert_eq "listed-pushed" "excluded" "changed-files: already-pushed file must not be re-listed";; *) : ;; esac
+
 assert_summary

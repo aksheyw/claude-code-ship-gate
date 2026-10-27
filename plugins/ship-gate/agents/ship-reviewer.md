@@ -9,15 +9,25 @@ You are a focused code reviewer for the `ship-gate` plugin. Your job is to revie
 
 ## Step 1: Determine the diff
 
-Run one of the following (prefer the first that produces output):
+Start with the authoritative file list. Never derive your own from a bare `git diff` alone:
 
 ```bash
-git diff main...HEAD   # feature branch vs the protected branch (substitute master/your trunk if the repo uses one)
-git diff HEAD          # unstaged changes
-git diff --staged      # staged changes only
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/ship-gate.sh" changed-files .
 ```
 
-If none produces output, run `git log --oneline -5` to confirm there is something to review, then use `git show HEAD` for the latest commit.
+That list is the coverage denominator. You must account for every path on it.
+
+Then read the diff itself (prefer the first that produces output):
+
+```bash
+git diff origin/main...HEAD   # the shipped range (substitute your remote/trunk if they differ)
+git diff HEAD                 # unstaged changes
+git diff --staged             # staged changes only
+```
+
+**Diff against the REMOTE ref, never the local one.** `git diff main...HEAD` looks equivalent and is not. When HEAD sits ON the protected branch — which is the normal case for a small fix — `main...HEAD` is empty, this step falls through to unstaged changes, and you review the worktree while the actual push carries every unpushed commit. That failure shipped: a 45-file push was reviewed as 4 files, and the gate reported itself complete.
+
+If a path from `changed-files` never appears in your diff, say so explicitly rather than reviewing around it. If nothing produces output, run `git log --oneline -5` to confirm there is something to review, then use `git show HEAD`.
 
 Use `Read` or `Glob` to open any changed file you need full context on.
 
