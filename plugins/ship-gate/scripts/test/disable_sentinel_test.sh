@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Phase-C close-out: the /ship off|on sentinel is written by the RUNNER (ship-gate.sh disable|enable),
+# Phase-C close-out: the /shipgate off|on sentinel is written by the RUNNER (ship-gate.sh disable|enable),
 # anchored + worktree-safe, so it lands EXACTLY where the hook (check-push.sh, A7-anchored) reads it.
 # Regression for the CRITICAL un-anchored `git rev-parse --git-common-dir` subdir misfire: writing the
 # sentinel from a repo SUBDIR (or a linked worktree) must still disable the gate at the repo root.

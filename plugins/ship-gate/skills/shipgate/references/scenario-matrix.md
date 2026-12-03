@@ -1,6 +1,6 @@
 # Scenario Matrix, when each gate runs
 
-The `/ship` orchestrator uses this matrix to decide which gates are required, recommended,
+The `/shipgate` orchestrator uses this matrix to decide which gates are required, recommended,
 or skipped for a given push. Changed files are classified via the project's `scoping` globs
 into buckets before gates are evaluated.
 

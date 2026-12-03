@@ -58,9 +58,28 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 1
 fi
 # FIX 6: guard against missing/empty skills source (prevents empty-glob hazard)
-if [ ! -d "$SKILLS_SRC/ship" ]; then
-  echo "ERROR: expected skill source not found at: $SKILLS_SRC/ship" >&2
+if [ ! -d "$SKILLS_SRC/shipgate" ]; then
+  echo "ERROR: expected skill source not found at: $SKILLS_SRC/shipgate" >&2
   exit 1
+fi
+# v0.5.8: is_shipgate_skill FILE NAME -> true only for a SKILL.md that ship-gate's installer wrote: a regular file
+# (not a symlink), "name: NAME" in its YAML header, AND the orchestrator line every version carries. A mere mention of scripts/ship-gate.sh (a user's
+# own wrapper) is not enough.
+is_shipgate_skill(){
+  [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  # The name must be in the YAML header (between the first two --- lines), not anywhere in the body.
+  awk -v want="name: $2" 'NR==1 { if ($0 != "---") exit 1; next } $0 == "---" { exit found ? 0 : 1 } $0 == want { found = 1 } END { exit found ? 0 : 1 }' "$1" 2>/dev/null || return 1
+  grep -q 'You are the ship-gate orchestrator' "$1" 2>/dev/null
+}
+# v0.5.8: never overwrite a foreign ~/.claude/skills/shipgate (one that is not ship-gate's). Checked in
+# pre-flight so a refusal leaves nothing half-installed. Ours is recognised by its runner call.
+SHIPGATE_DST="$SKILLS_DST/shipgate"
+if [ -e "$SHIPGATE_DST" ] || [ -L "$SHIPGATE_DST" ]; then
+  if [ -L "$SHIPGATE_DST" ] || ! is_shipgate_skill "$SHIPGATE_DST/SKILL.md" shipgate; then
+    echo "ERROR: $SHIPGATE_DST already exists and is not a ship-gate install." >&2
+    echo "Move or rename that folder, then re-run. (Refusing to overwrite it.)" >&2
+    exit 1
+  fi
 fi
 # Phase E: the Layer-2 natural-language ship-trigger rule must exist to install.
 if [ ! -f "$RULE_SRC" ]; then
@@ -110,7 +129,7 @@ if [ "$YES" = false ]; then
   echo "This will install ship-gate skills and agents into:"
   echo "  $CLAUDE_DIR"
   echo ""
-  echo "Skills: ship, ship-init, ship-review, ship-security"
+  echo "Skills: shipgate, ship-init, ship-review, ship-security"
   echo "Agents: ship-reviewer"
   echo "Rule:   shipgate-trigger.md -> ~/.claude/rules (natural-language 'ship it' trigger)"
   echo "Hook:   push-block will be merged into settings.json"
@@ -177,6 +196,9 @@ fi
 for SKILL_DIR in "$SKILLS_SRC"/*/; do
   SKILL_NAME="$(basename "$SKILL_DIR")"
   DST_SKILL="$SKILLS_DST/$SKILL_NAME"
+  # v0.5.8: skills/ship is a stub for marketplace users (/ship-gate:ship names the new command). A personal
+  # skill named "ship" is hidden by Claude Code's built-in /ship, so Mode A never installs it.
+  [ "$SKILL_NAME" = "ship" ] && continue
 
   # Remove any prior install so we don't accumulate stale files.
   rm -rf "$DST_SKILL"
@@ -189,6 +211,27 @@ for SKILL_DIR in "$SKILLS_SRC"/*/; do
 
   echo "Installed skill: $SKILL_NAME -> $DST_SKILL"
 done
+
+# ---------------------------------------------------------------
+# v0.5.8 migration: retire an OLD ship-gate copy at ~/.claude/skills/ship. Claude Code's built-in /ship
+# hides it, and with the built-in turned off it would run stale code. Runs only after shipgate installed.
+# Moved OUT of the skills tree (a SKILL.md left anywhere under skills/ can still load); never deleted.
+# Left alone: a symlink, or a folder whose SKILL.md does not call ship-gate's runner (not ours).
+# ---------------------------------------------------------------
+OLD_SHIP="$SKILLS_DST/ship"
+if [ -d "$OLD_SHIP" ] && [ ! -L "$OLD_SHIP" ]; then
+  if is_shipgate_skill "$OLD_SHIP/SKILL.md" ship; then
+    BK_ROOT="$CLAUDE_DIR/.shipgate-backups"
+    mkdir -p "$BK_ROOT"
+    BK_BASE="$BK_ROOT/$(date +%Y%m%d-%H%M%S)-ship-skill"
+    BK="$BK_BASE"; n=0
+    while [ -e "$BK" ] || [ -L "$BK" ]; do n=$((n+1)); BK="$BK_BASE.$n"; done
+    mv "$OLD_SHIP" "$BK"
+    echo "Moved the old /ship skill (renamed /shipgate in v0.5.8): $OLD_SHIP -> $BK"
+  else
+    echo "NOTE: $OLD_SHIP is not a ship-gate install; left untouched."
+  fi
+fi
 
 # ---------------------------------------------------------------
 # Install agents (copy .md files, then rewrite)
@@ -204,7 +247,7 @@ done
 
 # ---------------------------------------------------------------
 # Install the Layer-2 natural-language ship-trigger rule (always-loaded global rule).
-# Installed regardless of --no-default-on: the rule routes ship intent to /ship; default-on is a
+# Installed regardless of --no-default-on: the rule routes ship intent to /shipgate; default-on is a
 # separate switch. rewrite_file is a no-op on the rule today (no ${CLAUDE_PLUGIN_ROOT}/namespace),
 # applied for consistency + future-proofing.
 # ---------------------------------------------------------------
@@ -293,14 +336,14 @@ fi
 # ---------------------------------------------------------------
 echo ""
 echo "ship-gate (Mode A) installed. Personal skills now available:"
-echo "  /ship          -- run the full ship gate and push to main"
+echo "  /shipgate      -- run the full ship gate and push to main"
 echo "  /ship-init     -- scaffold .shipgate.json for a project"
 echo "  /ship-review   -- code-review judgment gate"
 echo "  /ship-security -- security judgment gate"
 echo ""
 echo "The push-block hook (check-push.sh) is active in:"
 echo "  $SETTINGS_FILE"
-echo "It will deny 'git push' to a protected branch unless a fresh /ship marker exists."
+echo "It will deny 'git push' to a protected branch unless a fresh /shipgate marker exists."
 echo ""
 echo "Natural-language trigger rule installed:"
 echo "  $RULES_DST/shipgate-trigger.md  ('ship it' runs the gates and pushes on green)"
@@ -309,6 +352,6 @@ if [ "$NO_DEFAULT_ON" = false ]; then
   echo "Default-on is ON ($GLOBAL_CFG has defaultEnabled:true):"
   echo "  every repo Claude pushes a protected branch on is now gated, even without a .shipgate.json."
   echo "  To revert to opt-in: set defaultEnabled:false in $GLOBAL_CFG, or remove that file."
-  echo "  To pause one repo: /ship off (re-enable with /ship on)."
+  echo "  To pause one repo: /shipgate off (re-enable with /shipgate on)."
   echo "  To bypass for a session: export SHIPGATE_DISABLE=1 before launching Claude."
 fi

@@ -16,7 +16,7 @@ Ship Gate is and why it sits where it does.
 **Two files, two jobs.** A per-repo `.shipgate.json` configures the gates for one project. A global
 `~/.shipgate.json` holds machine-wide switches: `defaultEnabled` (gate every repo, no per-repo file
 needed) and `enabled:false` (a machine-wide off switch). To pause one repo while keeping its config,
-set its top-level `"enabled": false` or run `/ship off`.
+set its top-level `"enabled": false` or run `/shipgate off`.
 
 **Scaffold one** (auto-detects your commands; asks before overwriting an existing file):
 
@@ -55,7 +55,7 @@ Draft-07) gives editor autocomplete.
 
 | Key | Default | Purpose |
 |-----|---------|---------|
-| `mainBranch` | `"main"` | Protected branch that `/ship` targets and the hook guards. Also honored in the global `~/.shipgate.json` and via `SHIPGATE_MAIN_BRANCH`; otherwise auto-detected from `origin/HEAD`, falling back to `main`/`master`. |
+| `mainBranch` | `"main"` | Protected branch that `/shipgate` targets and the hook guards. Also honored in the global `~/.shipgate.json` and via `SHIPGATE_MAIN_BRANCH`; otherwise auto-detected from `origin/HEAD`, falling back to `main`/`master`. |
 | `enabled` (top-level) | `true` | Set `false` to pause enforcement for this repo while keeping its config. In the global `~/.shipgate.json`, `false` is a machine-wide off switch. |
 | `defaultEnabled` (global only) | `false` | **In `~/.shipgate.json` only.** `true` gates every repo that has no per-repo `.shipgate.json` (default-on). Set by `install-local.sh`; ignored inside a per-repo file. |
 | `gates.*.command` | `null` (auto-detect) | A string, `null` (auto-detect), or an **array** of `{command, when}` suites for multi-suite repos (see below). |
@@ -121,7 +121,7 @@ test-affecting) using your `scoping` globs, and gates fire by bucket:
 **Docs-only push** (every changed path matches `**/*.md`): deterministic gates + secretScan run; all
 judgment gates skip. **`--hotfix`** skips uat/regression/audit/deep but keeps tests, codeReview,
 secretScan, and security. Full matrix:
-[`scenario-matrix.md`](../plugins/ship-gate/skills/ship/references/scenario-matrix.md).
+[`scenario-matrix.md`](../plugins/ship-gate/skills/shipgate/references/scenario-matrix.md).
 
 ## Saying "ship it", and turning the gate off
 
@@ -138,7 +138,7 @@ one-liner for marketplace installs), plain-language ship intent runs the gate:
 | Scope | How | Effect |
 |-------|-----|--------|
 | One session | `export SHIPGATE_DISABLE=1` before launching Claude | The hook allows every push for that session. |
-| One repo | `/ship off` (re-enable with `/ship on`) | Pauses gating for that repo only. |
+| One repo | `/shipgate off` (re-enable with `/shipgate on`) | Pauses gating for that repo only. |
 | This machine | `enabled:false` in `~/.shipgate.json` | Off everywhere, unconditionally. |
 | Back to opt-in | `defaultEnabled:false` in `~/.shipgate.json`, or remove the file | Only repos with a `.shipgate.json` are gated again. |
 
@@ -189,16 +189,16 @@ claude plugin validate .
 **The live check that matters most** (the hook itself): in a throwaway repo on its protected branch
 with no fresh marker, ask Claude to run `git push origin main`. It should be **denied** (with a
 personal/default-on install, in any repo; with a marketplace/opt-in install, in a repo that has a
-`.shipgate.json`). Then step out of the gate (`/ship off`, or for opt-in remove the `.shipgate.json`)
+`.shipgate.json`). Then step out of the gate (`/shipgate off`, or for opt-in remove the `.shipgate.json`)
 and the same push is **allowed**. Judge by what actually reached the remote, not by Claude's narration.
 
 ## Troubleshooting
 
 | Symptom | Cause / fix |
 |---------|-------------|
-| My push to main isn't blocked | After a personal install, default-on should gate it; check `defaultEnabled` is `true` in `~/.shipgate.json` and the repo isn't paused (`/ship on`). A marketplace install needs a `.shipgate.json` in the repo (opt-in), with top-level `enabled` not `false`. Hooks load at **session start**, so restart your Claude session after installing. Confirm `git`, `jq`, `awk` are on `PATH`, and that `SHIPGATE_DISABLE` isn't set. |
-| A benign command got denied on the protected branch | The hook fail-closes by design. You're likely on the protected branch without a fresh marker, so run `/ship` to gate and generate one, or push from a feature branch. |
-| Default-on is gating a repo I don't want gated | Run `/ship off` in that repo (pause it), or go back to opt-in entirely with `defaultEnabled:false` in `~/.shipgate.json`. Install with `--no-default-on` to avoid this from the start. |
+| My push to main isn't blocked | After a personal install, default-on should gate it; check `defaultEnabled` is `true` in `~/.shipgate.json` and the repo isn't paused (`/shipgate on`). A marketplace install needs a `.shipgate.json` in the repo (opt-in), with top-level `enabled` not `false`. Hooks load at **session start**, so restart your Claude session after installing. Confirm `git`, `jq`, `awk` are on `PATH`, and that `SHIPGATE_DISABLE` isn't set. |
+| A benign command got denied on the protected branch | The hook fail-closes by design. You're likely on the protected branch without a fresh marker, so run `/shipgate` to gate and generate one, or push from a feature branch. |
+| Default-on is gating a repo I don't want gated | Run `/shipgate off` in that repo (pause it), or go back to opt-in entirely with `defaultEnabled:false` in `~/.shipgate.json`. Install with `--no-default-on` to avoid this from the start. |
 | I moved the repo and the hook errors | Re-run `install-local.sh`; first remove the stale ship-gate hook entry from `~/.claude/settings.json` so the new absolute path takes effect. |
-| I combined `write-marker` and `git push` in one command and it was denied | Run them as two separate commands. The push-block hook reads the marker *before* your command runs, so a marker written in the same command hasn't taken effect yet. `/ship` already runs them as two steps. |
+| I combined `write-marker` and `git push` in one command and it was denied | Run them as two separate commands. The push-block hook reads the marker *before* your command runs, so a marker written in the same command hasn't taken effect yet. `/shipgate` already runs them as two steps. |
 | Windows | Use WSL or git-bash; the hook and runner are bash. |

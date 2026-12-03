@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# In a LINKED worktree checked out on the protected branch, a push to it right after /ship wrote a marker
+# In a LINKED worktree checked out on the protected branch, a push to it right after /shipgate wrote a marker
 # must be ALLOWED. The marker resolves via the COMMON git-dir (shared across worktrees; NOT the per-worktree
 # git-dir, and NOT <toplevel>/.git which is a FILE in a worktree) — the worktree marker branch-mismatch fix.
 # Exercises BOTH the runner write-path (sg_marker_write) and the hook read-path; marker_agreement_test.sh
@@ -13,7 +13,7 @@ R=$(mktemp -d); ( cd "$R" && git init -q && git config user.email t@t && git con
   && git branch -M scratch && git branch main )   # main worktree on non-protected "scratch"; protected branch "main" exists
 WT=$(mktemp -u); git -C "$R" worktree add -q "$WT" main   # linked worktree checks out the protected branch "main"
 test "$([ -f "$WT/.git" ] && echo file)" = file || { echo "PRECONDITION FAILED: $WT/.git is not a file"; exit 1; }
-# runner writes a marker for the worktree HEAD (this is what /ship does on green)
+# runner writes a marker for the worktree HEAD (this is what /shipgate does on green)
 bash "$SG" write-marker "$WT" >/dev/null 2>&1
 # push the protected branch from inside the worktree => must be ALLOWED (marker resolves via git-dir)
 out=$( cd "$WT" && printf '{"tool_input":{"command":"git push origin main"}}' | SHIPGATE_GLOBAL_CONFIG="$GCFG_NONE" bash "$CP" )

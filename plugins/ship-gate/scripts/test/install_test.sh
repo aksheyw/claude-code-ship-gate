@@ -24,14 +24,15 @@ HOME="$FAKE" bash "$INSTALLER" --yes
 # ---------------------------------------------------------------
 # Assert 1: skill directories and SKILL.md files exist
 # ---------------------------------------------------------------
-assert_eq "$([ -f "$FAKE/.claude/skills/ship/SKILL.md" ] && echo yes || echo no)" "yes" \
-  "ship/SKILL.md installed"
+assert_eq "$([ -f "$FAKE/.claude/skills/shipgate/SKILL.md" ] && echo yes || echo no)" "yes" \
+  "shipgate/SKILL.md installed"
 assert_eq "$([ -f "$FAKE/.claude/skills/ship-init/SKILL.md" ] && echo yes || echo no)" "yes" \
   "ship-init/SKILL.md installed"
 assert_eq "$([ -f "$FAKE/.claude/skills/ship-review/SKILL.md" ] && echo yes || echo no)" "yes" \
   "ship-review/SKILL.md installed"
 assert_eq "$([ -f "$FAKE/.claude/skills/ship-security/SKILL.md" ] && echo yes || echo no)" "yes" \
   "ship-security/SKILL.md installed"
+assert_eq "$(grep -m1 '^name:' "$FAKE/.claude/skills/shipgate/SKILL.md")" "name: shipgate" "installed skill is named shipgate"
 
 # ---------------------------------------------------------------
 # Assert 2: No ${CLAUDE_PLUGIN_ROOT} token remains in any copied skill
@@ -54,7 +55,7 @@ assert_eq "$([ -z "$NAMESPACE_FILES" ] && echo none || echo "$NAMESPACE_FILES")"
 # Assert 4: ship/SKILL.md contains quoted absolute path to ship-gate.sh
 #           AND that path resolves on disk
 # ---------------------------------------------------------------
-SHIP_SKILL="$FAKE/.claude/skills/ship/SKILL.md"
+SHIP_SKILL="$FAKE/.claude/skills/shipgate/SKILL.md"
 
 # Extract quoted path: bash "<abs>/scripts/ship-gate.sh"
 EXTRACTED=$(grep -o 'bash "[^"]*scripts/ship-gate.sh"' "$SHIP_SKILL" 2>/dev/null | \
@@ -149,7 +150,7 @@ assert_eq "$HOOK_TIMEOUT" "15" "PreToolUse[0].hooks[0].timeout == 15"
 # ---------------------------------------------------------------
 # Assert 10: references/ subdirectories preserved
 # ---------------------------------------------------------------
-assert_eq "$([ -f "$FAKE/.claude/skills/ship/references/scenario-matrix.md" ] && echo yes || echo no)" "yes" \
+assert_eq "$([ -f "$FAKE/.claude/skills/shipgate/references/scenario-matrix.md" ] && echo yes || echo no)" "yes" \
   "ship/references/scenario-matrix.md copied"
 assert_eq "$([ -f "$FAKE/.claude/skills/ship-review/references/code-review-checklist.md" ] && echo yes || echo no)" "yes" \
   "ship-review/references/code-review-checklist.md copied"
@@ -171,8 +172,8 @@ assert_eq "$([ -z "$AGENT_PR_FILES" ] && echo none || echo "$AGENT_PR_FILES")" "
 # ---------------------------------------------------------------
 assert_eq "$([ -f "$FAKE/.claude/rules/shipgate-trigger.md" ] && echo yes || echo no)" "yes" \
   "shipgate-trigger.md rule installed to ~/.claude/rules"
-assert_contains "$(cat "$FAKE/.claude/rules/shipgate-trigger.md")" "/ship" \
-  "installed rule references the /ship flow"
+assert_contains "$(cat "$FAKE/.claude/rules/shipgate-trigger.md")" "/shipgate" \
+  "installed rule references the /shipgate flow (full token)"
 assert_eq "$(jq -r '.defaultEnabled' "$FAKE/.shipgate.json" 2>/dev/null || echo MISSING)" "true" \
   "default install enables defaultEnabled:true in ~/.shipgate.json"
 
@@ -217,7 +218,7 @@ set +e; HOME="$FD" bash "$INSTALLER" --yes >/dev/null 2>&1; RC_D=$?; set -e
 RC_D_LABEL=$([ "$RC_D" -ne 0 ] && echo nonzero || echo zero)
 assert_eq "$RC_D_LABEL" "nonzero" "IMPORTANT-4: installer exits non-zero for invalid (array) settings.json"
 # Verify no partial install: skills must NOT have been copied
-NO_PARTIAL=$([ ! -f "$FD/.claude/skills/ship/SKILL.md" ] && echo absent || echo present)
+NO_PARTIAL=$([ ! -f "$FD/.claude/skills/shipgate/SKILL.md" ] && echo absent || echo present)
 assert_eq "$NO_PARTIAL" "absent" "IMPORTANT-4: no partial install (skills not copied) when settings.json is invalid"
 rm -rf "$BASE_D"
 
@@ -260,7 +261,7 @@ printf '[1,2,3]' > "$FG/.shipgate.json"   # valid JSON but not an object
 set +e; HOME="$FG" bash "$INSTALLER" --yes >/dev/null 2>&1; RC_G=$?; set -e
 assert_eq "$([ "$RC_G" -ne 0 ] && echo nonzero || echo zero)" "nonzero" \
   "invalid ~/.shipgate.json: installer exits non-zero"
-assert_eq "$([ ! -f "$FG/.claude/skills/ship/SKILL.md" ] && echo absent || echo present)" "absent" \
+assert_eq "$([ ! -f "$FG/.claude/skills/shipgate/SKILL.md" ] && echo absent || echo present)" "absent" \
   "invalid ~/.shipgate.json: no partial install (skills not copied)"
 assert_eq "$(cat "$FG/.shipgate.json")" "[1,2,3]" \
   "invalid ~/.shipgate.json left untouched (no clobber)"
@@ -270,5 +271,16 @@ rm -rf "$BASE_G"
 # Cleanup
 # ---------------------------------------------------------------
 rm -rf "$BASE"
+
+
+# ---------------------------------------------------------------
+# v0.5.8 rename: /ship -> /shipgate. The plugin keeps a stub skill "ship" for marketplace users
+# (/ship-gate:ship tells them the new name). Mode A must NOT install that stub.
+# ---------------------------------------------------------------
+STUB_SRC="$DIR/../../skills/ship/SKILL.md"
+assert_eq "$([ -f "$STUB_SRC" ] && echo yes || echo no)" "yes" "plugin keeps the ship stub for Mode-B users"
+assert_contains "$(cat "$STUB_SRC")" "disable-model-invocation: true" "stub cannot be invoked by the model"
+assert_contains "$(cat "$STUB_SRC")" "/ship-gate:shipgate" "stub points Mode-B users to the new name"
+assert_eq "$(grep -cF 'ship-gate.sh' "$STUB_SRC" || true)" "0" "stub runs nothing (no runner call)"
 
 assert_summary

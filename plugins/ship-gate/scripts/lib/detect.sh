@@ -198,7 +198,7 @@ sg_detect_capability(){ local d="$1" gate="$2" root="" n=0 first="" f
 # never for secretScan/codeReview/security/uat — the drift check applies only to the four command gates).
 # A plain [SKIP] stays plain and silent when nothing is detected (the legitimately-not-applicable case —
 # e.g. lint in a repo with no linter — must never get noisier). When the repo demonstrably has the gate's
-# capability: [DRIFT] if no `reason` is recorded on the gate (a signal /ship's orchestration PAUSES on, the
+# capability: [DRIFT] if no `reason` is recorded on the gate (a signal /shipgate's orchestration PAUSES on, the
 # same weight as an enabled gate with no command — see SKILL.md); [DRIFT-ACK] if a `reason` IS recorded (a
 # conscious, dated decision — surfaced every run so the premise is never invisible again, but NOT a pause,
 # to avoid training people to click through a line that fires on every ship for something already decided).
@@ -208,9 +208,9 @@ sg_gate_skip_or_drift(){ local d="$1" key="$2" cap reason
   [ -n "$cap" ] || { sg_log skip "$key (disabled)"; return 0; }
   reason=$(sg_config_get "$d" ".gates.${key}.reason" 2>/dev/null || true); if [ "$reason" = "null" ]; then reason=""; fi
   if [ -n "$reason" ]; then
-    sg_log driftack "$key: disabled (reason: \"$reason\") — but $cap; reconsider if this reason is stale (run /ship doctor)"
+    sg_log driftack "$key: disabled (reason: \"$reason\") — but $cap; reconsider if this reason is stale (run /shipgate doctor)"
   else
-    sg_log drift "$key: disabled in config, but $cap — run '/ship doctor' to review, or set gates.${key}.reason if this is intentional"
+    sg_log drift "$key: disabled in config, but $cap — run '/shipgate doctor' to review, or set gates.${key}.reason if this is intentional"
   fi
 }
 # P4 (S149): name the CI system if one is configured, else "" — so /ship-init + doctor can warn that with no

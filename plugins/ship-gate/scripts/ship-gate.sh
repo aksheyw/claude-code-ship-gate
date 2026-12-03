@@ -78,11 +78,11 @@ case "$cmd" in
       sg_log run "secretScan"; if ( cd "$dir" && bash "$HERE/secret-scan.sh" ); then sg_log pass secretScan; else sg_log fail secretScan; fail=1; fi; fi
     exit "$fail" ;;
   # Record the marker for the PROTECTED branch being shipped (resolved via the shared ladder), NOT the
-  # checked-out branch — so a /ship from a linked worktree on a feature branch records the protected
+  # checked-out branch — so a /shipgate from a linked worktree on a feature branch records the protected
   # branch + its tip (the commit that will land), matching the hook's push TARGET. sg_marker_write reads
   # that branch's local ref, so it works whether the protected branch is checked out here or in the primary.
   # v0.5.7: re-scan the EXACT commits the push will send before blessing them (--marker), so a key committed after
-  # `run` cannot ride a valid marker. Skipped when secretScan is exactly disabled, or when /ship is off (the hook
+  # `run` cannot ride a valid marker. Skipped when secretScan is exactly disabled, or when /shipgate is off (the hook
   # needs no marker then). A config read failure counts as enabled: fail closed. The marker is NOT written on failure.
   # The config is read at the repo ROOT: from a subdirectory, sg_config_get "$dir" finds no .shipgate.json and
   # falls back to defaults, which re-enabled a gate the repo had switched off.
@@ -99,14 +99,14 @@ case "$cmd" in
     fi
     sg_marker_write "$wr" "$(sg_protected_branches "$wr" | head -1)" "${3:-false}" ;;   # the ROOT's branch, as the scan used
   protected-branch) sg_protected_branches "$dir" | head -1 ;;
-  # The deterministic file-coverage manifest for the shipped change (one path per line). /ship requires the
+  # The deterministic file-coverage manifest for the shipped change (one path per line). /shipgate requires the
   # codeReview gate to account for every path here before it may go green, so a judgment gate can no longer
   # silently review a subset of a large changeset and still report a pass. Reports scope; never gates.
   changed-files) sg_guard_json; sg_changed_files "$dir" ;;
-  # disable|enable|status: the per-repo /ship off|on sentinel. Resolved via sg_disabled_sentinel so the
+  # disable|enable|status: the per-repo /shipgate off|on sentinel. Resolved via sg_disabled_sentinel so the
   # path matches the hook's (anchored to the repo root; correct from a subdir and in a linked worktree).
   disable) s=$(sg_disabled_sentinel "$dir"); [ -n "$s" ] || { sg_log fail "not a git repo — cannot disable" >&2; exit 2; }
-    mkdir -p "$(dirname "$s")"; : > "$s"; sg_log info "ship-gate disabled for this repo (pushes to the protected branch are no longer gated). Re-enable: /ship on" >&2 ;;
+    mkdir -p "$(dirname "$s")"; : > "$s"; sg_log info "ship-gate disabled for this repo (pushes to the protected branch are no longer gated). Re-enable: /shipgate on" >&2 ;;
   enable) s=$(sg_disabled_sentinel "$dir"); [ -n "$s" ] || { sg_log fail "not a git repo — cannot enable" >&2; exit 2; }
     rm -f "$s"; sg_log info "ship-gate re-enabled for this repo." >&2 ;;
   status) s=$(sg_disabled_sentinel "$dir"); [ -n "$s" ] || { sg_log fail "not a git repo — no gating status" >&2; exit 2; }

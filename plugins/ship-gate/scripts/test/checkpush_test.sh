@@ -618,7 +618,7 @@ printf '{"enabled":"false"}' > "$GCFG_TEST"   # STRING, malformed-ish value
 assert_contains "$(mrun)" "deny" "A2: global enabled STRING false => not a real bool => kill does NOT fire => gated"
 rm -f "$GCFG_TEST"
 
-# --- A3: .git/shipgate/disabled sentinel (written by /ship off) => allow ---
+# --- A3: .git/shipgate/disabled sentinel (written by /shipgate off) => allow ---
 R=$(mktemp -d); cd "$R"; git init -q; git commit -q --allow-empty -m init; git branch -M main 2>/dev/null || true
 printf '{"mainBranch":"main"}' > .shipgate.json   # opted in, no marker => baseline deny
 GCFG_TEST="$(mktemp -u)"
@@ -690,12 +690,12 @@ o2=$(printf '{"tool_input":{"command":"git push origin main"}}' | SHIPGATE_GLOBA
 assert_contains "$o2" "deny" "A7: malformed global + per-repo present => still gated"
 assert_contains "$o2" "No ship-gate pass" "A7: deny is the per-repo no-marker path, NOT the global loud-deny"
 rm -f "$GCFG_TEST"
-# /ship off sentinel honored even when the hook CWD is a repo SUBDIR
+# /shipgate off sentinel honored even when the hook CWD is a repo SUBDIR
 R=$(mktemp -d); cd "$R"; git init -q; git commit -q --allow-empty -m init; git branch -M main 2>/dev/null || true
 printf '{"mainBranch":"main"}' > .shipgate.json
 mkdir -p "$R/sub"; mkdir -p "$(git rev-parse --git-common-dir)/shipgate"; : > "$(git rev-parse --git-common-dir)/shipgate/disabled"
 sub_out=$(cd "$R/sub" && printf '{"tool_input":{"command":"git push origin main"}}' | SHIPGATE_GLOBAL_CONFIG="$(mktemp -u)" bash "$CP")
-assert_eq "$sub_out" "" "A7: /ship off sentinel honored from a repo subdir (git-common-dir anchored to repo root)"
+assert_eq "$sub_out" "" "A7: /shipgate off sentinel honored from a repo subdir (git-common-dir anchored to repo root)"
 rm -f "$(git rev-parse --git-common-dir)/shipgate/disabled"
 
 # --- B2: hook auto-detects the protected branch (origin/HEAD -> {main,master}) + literal match (P8-6) ---
@@ -733,7 +733,7 @@ printf '{"mainBranch":"main"}' > "$CF/.shipgate.json"
 GCFG_NONE2="$(mktemp -u)"
 cfrun(){ printf '%s' "$1" | jq -Rsc '{tool_input:{command: .}}' | ( cd "$CF" && SHIPGATE_GLOBAL_CONFIG="$GCFG_NONE2" bash "$CP" ); }
 # 1. The real shape: write-marker chained with the push in ONE command, NO prior marker => the SPECIFIC deny.
-cf1=$(cfrun 'bash ~/.claude/skills/ship/ship-gate.sh write-marker ship --gate && git push origin main')
+cf1=$(cfrun 'bash ~/.claude/skills/shipgate/ship-gate.sh write-marker ship --gate && git push origin main')
 assert_contains "$cf1" "deny"              "CF: combined write-marker && push (no marker) => deny"
 assert_contains "$cf1" "SEPARATE Bash"     "CF: combined form => the SPECIFIC actionable message (not the generic deny)"
 # 2. No-false-fire: a real lone push (no marker) must hit the GENERIC deny, NOT the compound message.
@@ -761,7 +761,7 @@ assert_contains "$cf5" "SEPARATE Bash"     "CF: combined form + EXPIRED marker =
 # ============================================================
 # RS — REFSPEC SOURCE (F-SG-2026-07-01: narrow fail-open)
 # ============================================================
-# The marker records the SHA that /ship VERIFIED. The commit a push actually LANDS on the protected
+# The marker records the SHA that /shipgate VERIFIED. The commit a push actually LANDS on the protected
 # branch is the refspec SOURCE, not the destination's local tip. Validating the marker against the
 # DESTINATION ref alone fail-OPENS: within a valid marker's TTL, `git push origin feature:main` leaves
 # the local `main` ref untouched (so the marker still "matches") while landing UNGATED feature commits
@@ -773,7 +773,7 @@ GCFG_NONE3="$(mktemp -u)"
 rsrun(){ printf '%s' "$1" | jq -Rsc '{tool_input:{command: .}}' | ( cd "$RS" && SHIPGATE_GLOBAL_CONFIG="$GCFG_NONE3" bash "$CP" ); }
 # A feature branch whose tip is a DIFFERENT commit from main's tip (the ungated payload).
 git -C "$RS" checkout -q -b feature && git -C "$RS" commit -q --allow-empty -m ungated && git -C "$RS" checkout -q main
-# A VALID, fresh pass marker for main (as a legitimate /ship would leave, inside its 900s TTL).
+# A VALID, fresh pass marker for main (as a legitimate /shipgate would leave, inside its 900s TTL).
 mkdir -p "$RS/.git/shipgate"
 _rs_marker(){ printf '{"head":"%s","branch":"main","ts":%s,"hotfix":false}' "$(git -C "$RS" rev-parse main)" "$(date +%s)" > "$RS/.git/shipgate/last-pass.json"; }
 _rs_marker
@@ -834,5 +834,85 @@ git -C "$RS" checkout -q main
 # them needs a token-aware refspec extractor (its own phase) — the quote-strip attempt was reverted because
 # `${CMD//"/}` is super-quadratic in bash 3.2 and reintroduced a timeout fail-open. These seams are
 # byte-identical to live v0.5.0; v0.5.1 neither adds nor worsens them.
+
+
+# ============================================================
+# v0.5.8 — a marker jq cannot read must DENY (exit 0 + deny JSON), never crash.
+# Before: set -euo pipefail + a bare M_HEAD=$(jq ... "$MARKER") exited with jq's code (5 on a parse error).
+# A PreToolUse hook blocks only on exit 2 or a deny document, so exit 5 let the push through: fail-open.
+# ============================================================
+MJ=$(mktemp -d); git -C "$MJ" init -q; git -C "$MJ" commit -q --allow-empty -m init; git -C "$MJ" branch -M main
+printf '{"mainBranch":"main"}' > "$MJ/.shipgate.json"; mkdir -p "$MJ/.git/shipgate"; GCFG_MJ="$(mktemp -u)"
+mjrun(){ printf '{"tool_input":{"command":"%s"}}' "$1" | ( cd "$MJ" && SHIPGATE_GLOBAL_CONFIG="$GCFG_MJ" bash "$CP" ); }
+_mk_bad(){ printf '%s' "$1" > "$MJ/.git/shipgate/last-pass.json"; }
+_bad_case(){ # $1 label, $2 marker body
+  local out rc dec
+  _mk_bad "$2"
+  rc=0; out=$(mjrun 'git push origin main' 2>/dev/null) || rc=$?
+  assert_eq "$rc" "0" "MJ $1: hook exits 0 (it must not crash with jq's code)"
+  dec=$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // empty' 2>/dev/null || true)
+  assert_eq "$dec" "deny" "MJ $1: hook emits a deny document"
+  assert_contains "$out" "marker is corrupt" "MJ $1: reason names the corrupt marker"
+}
+_bad_case "invalid JSON"   '{not json'
+_bad_case "truncated JSON" '{"head":'
+_bad_case "JSON array"     '[1]'
+_bad_case "JSON string"    '"x"'
+_bad_case "empty file"     ''
+if [ "$(id -u)" != "0" ]; then
+  printf '{"head":"%s","branch":"main","ts":%s,"hotfix":false}' "$(git -C "$MJ" rev-parse HEAD)" "$(date +%s)" > "$MJ/.git/shipgate/last-pass.json"
+  chmod 000 "$MJ/.git/shipgate/last-pass.json"
+  rc=0; out=$(mjrun 'git push origin main' 2>/dev/null) || rc=$?
+  chmod 600 "$MJ/.git/shipgate/last-pass.json"
+  assert_eq "$rc" "0" "MJ unreadable marker: hook exits 0"
+  assert_eq "$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // empty' 2>/dev/null || true)" "deny" "MJ unreadable marker: deny document"
+fi
+# Control: a valid fresh marker still ALLOWS (the fix must not over-block).
+printf '{"head":"%s","branch":"main","ts":%s,"hotfix":false}' "$(git -C "$MJ" rev-parse HEAD)" "$(date +%s)" > "$MJ/.git/shipgate/last-pass.json"
+rc=0; out=$(mjrun 'git push origin main' 2>/dev/null) || rc=$?
+assert_eq "$rc:$out" "0:" "MJ control: valid fresh marker => allow (exit 0, no output)"
+rm -f "$MJ/.git/shipgate/last-pass.json"
+
+# v0.5.8 rename: the deny reason points at /shipgate, never the built-in /ship.
+_mk_bad '{not json'; assert_contains "$(mjrun 'git push origin main' 2>/dev/null)" "Re-run /shipgate." "MJ rename: corrupt-marker reason names /shipgate"
+rm -f "$MJ/.git/shipgate/last-pass.json"; assert_contains "$(mjrun 'git push origin main' 2>/dev/null)" "Run /shipgate before pushing" "MJ rename: no-marker reason names /shipgate"
+
+# v0.5.8: a numeric-looking ts with a leading zero ("08") broke bash arithmetic (invalid octal). The error skipped the
+# expiry test and the hook went on to ALLOW (exit 0, no output). It must be read as base 10 and judged normally.
+printf '{"head":"%s","branch":"main","ts":"08","hotfix":false}' "$(git -C "$MJ" rev-parse HEAD)" > "$MJ/.git/shipgate/last-pass.json"
+rc=0; out=$(mjrun 'git push origin main' 2>/dev/null) || rc=$?
+assert_eq "$rc" "0" "MJ ts 08: hook exits 0"
+assert_eq "$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // empty' 2>/dev/null || true)" "deny" "MJ ts 08: deny document (expired, read as base 10)"
+assert_contains "$out" "expired" "MJ ts 08: reason is expiry"
+printf '{"head":"%s","branch":"main","ts":"0%s","hotfix":false}' "$(git -C "$MJ" rev-parse HEAD)" "$(date +%s)" > "$MJ/.git/shipgate/last-pass.json"
+rc=0; out=$(mjrun 'git push origin main' 2>/dev/null) || rc=$?
+assert_eq "$rc:$out" "0:" "MJ ts 0<now>: a fresh ts with a leading zero is read as base 10 => allow"
+rm -f "$MJ/.git/shipgate/last-pass.json"
+
+# v0.5.8 re-review: a ts too large for bash arithmetic (wraps) or set in the future made the age negative, which
+# passed the expiry test: the hook allowed the push (exit 0, no output). Both must deny. stderr is captured too.
+_ts_case(){ # $1 label, $2 raw JSON ts value
+  local out err rc
+  printf '{"head":"%s","branch":"main","ts":%s,"hotfix":false}' "$(git -C "$MJ" rev-parse HEAD)" "$2" > "$MJ/.git/shipgate/last-pass.json"
+  err=$(mktemp); rc=0; out=$(mjrun 'git push origin main' 2>"$err") || rc=$?
+  assert_eq "$rc" "0" "MJ ts $1: hook exits 0"
+  assert_eq "$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // empty' 2>/dev/null || true)" "deny" "MJ ts $1: deny document"
+  rm -f "$err"
+}
+_ts_case "20 digits"        '"99999999999999999999"'
+_ts_case "int64 max"        '"9223372036854775807"'
+_ts_case "1 hour ahead"     "$(( $(date +%s) + 3600 ))"
+_ts_case "with a line break" '"1\n2"'
+# A 20-digit ts equal to now + 2^64 wraps to exactly now in bash arithmetic: only the length cap stops it.
+if command -v bc >/dev/null 2>&1; then
+  _ts_case "now plus 2^64 (wraps to now)" "\"$(echo "$(date +%s) + 18446744073709551616" | bc)\""
+else
+  echo "SKIP: bc not found; the 2^64 wrap case did not run"
+fi
+# Control: a fresh ts allows with NO stderr (a silent arithmetic error would also give exit 0 and no stdout).
+printf '{"head":"%s","branch":"main","ts":%s,"hotfix":false}' "$(git -C "$MJ" rev-parse HEAD)" "$(date +%s)" > "$MJ/.git/shipgate/last-pass.json"
+_e=$(mktemp); rc=0; out=$(mjrun 'git push origin main' 2>"$_e") || rc=$?
+assert_eq "$rc:$out:$(cat "$_e")" "0::" "MJ control: fresh ts => allow, no stdout, no stderr"
+rm -f "$_e" "$MJ/.git/shipgate/last-pass.json"
 
 assert_summary

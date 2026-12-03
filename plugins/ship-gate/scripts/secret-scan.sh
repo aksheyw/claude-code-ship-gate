@@ -2,7 +2,7 @@
 set -euo pipefail
 # Line-oriented: matches the "-----BEGIN ... PRIVATE KEY" header line, not the whole PEM block.
 # Modes (exit 0 clean, 1 match, 2 could not scan -- a scan that cannot run NEVER reads as clean):
-#   (none)    every commit a push could send + staged + unstaged + untracked text files   [/ship step 3]
+#   (none)    every commit a push could send + staged + unstaged + untracked text files   [/shipgate step 3]
 #   --marker  ONLY the commits `git push <remote> <protected>` would send                 [write-marker]
 #   --stdin   added lines piped in
 # KNOWN LIMITS (documented, not fixed): a file with a -diff/binary gitattribute shows "Binary files differ" in
@@ -14,7 +14,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 die(){ echo "secret-scan: $*" >&2; exit 2; }
 # Byte semantics everywhere: under a UTF-8 locale BSD sed rejects a Latin-1 byte ("illegal byte sequence"), which
-# blocked every /ship on an untracked note. The patterns are ASCII, so nothing is lost.
+# blocked every /shipgate on an untracked note. The patterns are ASCII, so nothing is lost.
 export LC_ALL=C
 # Read the REAL objects: a `git replace` ref changes what `git log` shows, but a push sends the original commit, so a
 # key hidden behind a replacement would be scanned clean and pushed.
@@ -49,7 +49,7 @@ else
   P=$(sg_protected_branches "$PWD") || exit 2; P="${P%%$'\n'*}"
   [ -n "$P" ] || die "could not resolve the protected branch -- set mainBranch in .shipgate.json"
   # X = what the push TARGET remote already has (the exact ref, never a glob that spans other remotes or
-  # nested names like origin/wip/main). R is ALWAYS origin: /ship pushes `git push origin <protected>` (SKILL.md
+  # nested names like origin/wip/main). R is ALWAYS origin: /shipgate pushes `git push origin <protected>` (SKILL.md
   # step 9) whatever branch.<P>.remote says, so excluding another remote's history blessed commits origin lacks.
   R=origin
   REMOTES=$(git remote) || die "could not read what this push would send (git remote failed)"
@@ -57,7 +57,7 @@ else
   # --marker is the authoritative check, so it asks origin again instead of trusting refs/remotes/origin/*:
   # after `git remote set-url` those refs describe the OLD repository, and a user's narrowed fetch refspec means a
   # plain `git fetch --prune` may never touch refs/remotes/origin/<P>. So it fetches EVERY branch with an explicit
-  # refspec into its own namespace (RB), where --prune drops whatever the current origin lacks. /ship pushes to
+  # refspec into its own namespace (RB), where --prune drops whatever the current origin lacks. /shipgate pushes to
   # origin right after this, so it already needs the network; unreachable => exit 2, no marker.
   # --refmap= stops the configured remote.origin.fetch mapping from ALSO moving the user's refs/remotes/origin/*.
   # The step-3 scan stays offline and reads refs/remotes/origin: it is the early warning, not the gate.

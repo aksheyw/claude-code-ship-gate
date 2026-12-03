@@ -5,6 +5,28 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.5.8] - 2026-12-03
+
+### Changed
+- **The command is now `/shipgate`** (`/ship-gate:shipgate` after a marketplace install). Claude Code has
+  its own `/ship`, which opens a pull request. Claude Code does not load a personal skill named `ship`, so
+  the old name had stopped working. The push hook's messages now say `/shipgate`.
+- **`/ship-gate:ship` stays as a stub.** It runs nothing. It tells marketplace users the new name.
+- **`install-local.sh` retires the old copy.** If `~/.claude/skills/ship` is ship-gate's, it is moved to
+  `~/.claude/.shipgate-backups/`, after the new skill is installed. A symlink, or a folder that is not
+  ship-gate's, is left alone. The installer refuses to overwrite a `~/.claude/skills/shipgate` that is not
+  ship-gate's.
+
+### Fixed
+- **A pass marker that cannot be read now blocks the push.** Before, a marker that was not valid JSON, not a
+  JSON object, or not readable made the push hook crash. A crash does not block, so the push went through.
+- **A pass marker with a malformed time now blocks the push.** A time with a leading zero (`"08"`), a number too
+  large for the shell, or a time in the future each skipped the expiry check, and the push went through. Each is
+  now treated as a corrupt marker.
+- **`/shipgate doctor` is now a real command.** The config-drift warning told you to run `/ship doctor`.
+  The command did not handle `doctor`, so typing it could start a normal ship. It now runs the config
+  check, reports, and stops.
+
 ## [0.5.7] - 2026-10-27
 
 ### Fixed

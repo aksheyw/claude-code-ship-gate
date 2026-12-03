@@ -59,7 +59,7 @@ cfg_get(){
 # A repo is gated iff .shipgate.json exists at the repo root AND its top-level
 # "enabled" is not literally false. No repo root or no .shipgate.json => the repo
 # has not adopted ship-gate => ALLOW (exit 0). "enabled":false => opted out => ALLOW
-# (the file is kept for /ship's use; enforcement is paused).
+# (the file is kept for /shipgate's use; enforcement is paused).
 #
 # This is the ONE place where "allow" is the safe default: a repo that never adopted
 # ship-gate must not be gated. Everything past this point is fail-CLOSED.
@@ -81,7 +81,7 @@ if [ -n "$GCFG" ] && [ -f "$GCFG" ]; then
   _g_enabled=$(jq -r 'if .enabled == false then "false" else "x" end' "$GCFG" 2>/dev/null || echo x)
   [ "$_g_enabled" = "false" ] && exit 0
 fi
-# Ladder step 4 (P8): persistent per-repo opt-out via /ship off. Use --git-common-dir so it works in
+# Ladder step 4 (P8): persistent per-repo opt-out via /shipgate off. Use --git-common-dir so it works in
 # linked worktrees (where $REPO_ROOT/.git is a FILE, not a dir).
 # Resolve via -C "$REPO_ROOT" so a relative result (".git") is relative to the repo root, not the hook
 # CWD. From a repo SUBDIR a bare `git rev-parse --git-common-dir` returns "../.git"; joining that to the
@@ -423,7 +423,7 @@ MAIN="$TARGET"
 
 # Compound-command footgun (actionable error): a SINGLE command that both writes the pass marker AND pushes
 # can NEVER pass on its OWN authority — this is a PreToolUse hook, so it reads the marker BEFORE the command
-# runs; a same-command `write-marker` has not executed yet, leaving the marker as whatever a PRIOR /ship left
+# runs; a same-command `write-marker` has not executed yet, leaving the marker as whatever a PRIOR /shipgate left
 # (missing, or for a different commit) => one of the generic, baffling marker-validation denies below. We
 # DETECT this shape here (an already-confirmed protected-branch push whose text also carries both the
 # `write-marker` and `ship-gate` tokens) but only set a FLAG — the specific message is emitted by _gate_fail()
@@ -434,10 +434,10 @@ if printf '%s' "$CMD" | grep -q 'write-marker' && printf '%s' "$CMD" | grep -q '
 
 # _gate_fail MSG: deny on a marker-validation failure. When the command is the compound write-marker+push
 # shape, the ROOT CAUSE of the failure is that same-command stale marker, so surface the specific, actionable
-# fix (run them as two separate commands — which /ship already does) instead of the generic reason.
+# fix (run them as two separate commands — which /shipgate already does) instead of the generic reason.
 _gate_fail() {
   if [ "$COMPOUND" = "1" ]; then
-    deny "ship-gate: run 'write-marker' and 'git push' as SEPARATE Bash commands — do NOT combine them in one (e.g. NOT '… ship-gate.sh write-marker … && git push …'). This push-block hook checks the pass marker BEFORE your command runs, so a marker written in the SAME command has not taken effect yet, and the push is rejected. /ship already runs them as two separate steps."
+    deny "ship-gate: run 'write-marker' and 'git push' as SEPARATE Bash commands — do NOT combine them in one (e.g. NOT '… ship-gate.sh write-marker … && git push …'). This push-block hook checks the pass marker BEFORE your command runs, so a marker written in the SAME command has not taken effect yet, and the push is rejected. /shipgate already runs them as two separate steps."
   fi
   deny "$1"
 }
@@ -451,15 +451,17 @@ _gate_fail() {
 _MDIR=$(git -C "$REPO_ROOT" rev-parse --git-common-dir 2>/dev/null || echo "$REPO_ROOT/.git")
 case "$_MDIR" in /*) : ;; *) _MDIR="$REPO_ROOT/$_MDIR" ;; esac
 MARKER="$_MDIR/shipgate/last-pass.json"
-[ -f "$MARKER" ] || _gate_fail "No ship-gate pass. Run /ship before pushing to ${MAIN}."
+[ -f "$MARKER" ] || _gate_fail "No ship-gate pass. Run /shipgate before pushing to ${MAIN}."
 
-M_HEAD=$(jq -r '.head // empty' "$MARKER")
-M_TS=$(jq -r '.ts // empty' "$MARKER")
+# A marker jq cannot read (bad JSON, not an object, unreadable) must DENY. Under set -e a bare M_HEAD=$(jq …)
+# exits with jq's own code (5 on a parse error), and only exit 2 or a deny document blocks the push: fail-open.
+M_HEAD=$(jq -r '.head // empty' "$MARKER" 2>/dev/null) || M_HEAD=""
+M_TS=$(jq -r '.ts // empty' "$MARKER" 2>/dev/null) || M_TS=""
 
 # Guard: empty HEAD in marker is corrupt
-[ -n "$M_HEAD" ] || _gate_fail "ship-gate marker is corrupt. Re-run /ship."
+[ -n "$M_HEAD" ] || _gate_fail "ship-gate marker is corrupt. Re-run /shipgate."
 
-# Commit-identity check: the marker records the SHA of the protected branch that /ship verified. Compare it
+# Commit-identity check: the marker records the SHA of the protected branch that /shipgate verified. Compare it
 # to the commit THIS push will actually LAND on the protected branch — NOT the session's checked-out HEAD
 # (from a linked worktree on a feature branch the session HEAD is the feature tip, not the protected commit
 # being pushed). All refs are resolved anchored to $REPO_ROOT so they are correct from a subdir / worktree.
@@ -505,8 +507,8 @@ if [ -n "$_SRC_TOKENS" ]; then
   # count cap): any work over the command text must be O(n) with no per-token subprocess, or fail-closed
   # bounded. A too-long refspec source cannot resolve anyway (git rejects it), so failing closed loses nothing.
   _NTOK=$(printf '%s\n' "$_SRC_TOKENS" | grep -c . 2>/dev/null || echo 0)
-  [ "$_NTOK" -le 8 ] || _gate_fail "ship-gate: this push names too many refspecs to '${TARGET}' (${_NTOK}). Push one refspec at a time, then re-run /ship."
-  [ "${#_SRC_TOKENS}" -le 4096 ] || _gate_fail "ship-gate: refspec to '${TARGET}' is unreasonably long. Re-run /ship, or push one normal refspec at a time."
+  [ "$_NTOK" -le 8 ] || _gate_fail "ship-gate: this push names too many refspecs to '${TARGET}' (${_NTOK}). Push one refspec at a time, then re-run /shipgate."
+  [ "${#_SRC_TOKENS}" -le 4096 ] || _gate_fail "ship-gate: refspec to '${TARGET}' is unreasonably long. Re-run /shipgate, or push one normal refspec at a time."
   # Every matched refspec must resolve, and to the SAME commit — an exotic multi-refspec push landing two
   # different commits on one branch cannot be covered by a single-SHA marker, so it fails closed.
   _LANDING=""
@@ -518,10 +520,10 @@ if [ -n "$_SRC_TOKENS" ]; then
     # attests to a verified COMMIT; it can never authorize deleting the branch. Always fail closed.
     [ -n "$_src" ] || _gate_fail "ship-gate: refusing to delete the protected branch '${TARGET}' (empty refspec source). A ship-gate pass cannot authorize a branch deletion."
     _sha=$(git -C "$REPO_ROOT" rev-parse --verify --quiet "${_src}^{commit}" 2>/dev/null || echo "")
-    [ -n "$_sha" ] || _gate_fail "ship-gate: unable to resolve '${_src}', the source of the push to ${TARGET}. Re-run /ship."
+    [ -n "$_sha" ] || _gate_fail "ship-gate: unable to resolve '${_src}', the source of the push to ${TARGET}. Re-run /shipgate."
     if [ -z "$_LANDING" ]; then _LANDING="$_sha"
     elif [ "$_LANDING" != "$_sha" ]; then
-      _gate_fail "ship-gate: this push sends more than one commit to '${TARGET}'. Push one refspec at a time, then re-run /ship."
+      _gate_fail "ship-gate: this push sends more than one commit to '${TARGET}'. Push one refspec at a time, then re-run /shipgate."
     fi
   done <<EOF
 $_SRC_TOKENS
@@ -530,20 +532,25 @@ EOF
 else
   PUSHED_SHA=$(git -C "$REPO_ROOT" rev-parse "$TARGET" 2>/dev/null || echo "")
 fi
-[ -n "$PUSHED_SHA" ] || _gate_fail "ship-gate: unable to resolve the commit being pushed to ${TARGET}. Re-run /ship."
+[ -n "$PUSHED_SHA" ] || _gate_fail "ship-gate: unable to resolve the commit being pushed to ${TARGET}. Re-run /shipgate."
 
-[ "$M_HEAD" = "$PUSHED_SHA" ] || _gate_fail "ship-gate pass is for a different commit. Re-run /ship."
+[ "$M_HEAD" = "$PUSHED_SHA" ] || _gate_fail "ship-gate pass is for a different commit. Re-run /shipgate."
 
 # Guard: M_TS must be a non-empty non-negative integer to avoid arithmetic crash
-if [ -z "$M_TS" ] || ! printf '%s' "$M_TS" | grep -qE '^[0-9]+$'; then
-  _gate_fail "ship-gate marker is corrupt. Re-run /ship."
-fi
+# The whole value must be digits (a case pattern, not grep: grep accepts a value if ANY line is digits), at most
+# 12 of them (bash arithmetic wraps silently on huge values), read as base 10 (10#: "08" is invalid octal), and not
+# in the future. Each of those used to make the age test error out or go negative, and the hook allowed the push.
+case "$M_TS" in ''|*[!0-9]*) _gate_fail "ship-gate marker is corrupt. Re-run /shipgate." ;; esac
+[ "${#M_TS}" -le 12 ] || _gate_fail "ship-gate marker is corrupt. Re-run /shipgate."
 
 NOW=$(date +%s)
-[ $((NOW - M_TS)) -le "$TTL" ] || _gate_fail "ship-gate pass expired (>${TTL}s). Re-run /ship."
+M_AGE=$((NOW - 10#$M_TS))
+[ "$M_AGE" -ge -60 ] || _gate_fail "ship-gate marker is corrupt (its time is in the future). Re-run /shipgate."
+[ "$M_AGE" -le "$TTL" ] || _gate_fail "ship-gate pass expired (>${TTL}s). Re-run /shipgate."
 
 # --- Validate marker.branch matches push target ---
-M_BRANCH=$(jq -r '.branch // empty' "$MARKER")
-[ "$M_BRANCH" = "$TARGET" ] || _gate_fail "ship-gate pass is for branch '${M_BRANCH}', not '${TARGET}'. Re-run /ship."
+# Guarded like .head/.ts. Reachable only if the marker changes between reads (a concurrent write-marker truncates it).
+M_BRANCH=$(jq -r '.branch // empty' "$MARKER" 2>/dev/null) || M_BRANCH=""
+[ "$M_BRANCH" = "$TARGET" ] || _gate_fail "ship-gate pass is for branch '${M_BRANCH}', not '${TARGET}'. Re-run /shipgate."
 
 exit 0

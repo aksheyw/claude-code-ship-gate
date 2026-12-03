@@ -3,7 +3,7 @@
 # real capability for it (a test suite, a lint config, a tsconfig, a build script) used to be
 # INDISTINGUISHABLE from a legitimately-not-applicable disabled gate — both printed a plain
 # `[SKIP] <gate> (disabled)` line. Real-world origin: a repo's .shipgate.json was committed "docs-only,
-# tests off" when true; the repo grew a pytest suite + 8 Python files; the config never caught up; `/ship`
+# tests off" when true; the repo grew a pytest suite + 8 Python files; the config never caught up; `/shipgate`
 # on a 20-commit push reported clean gates while never running the 174-test suite. This is the OTHER HALF
 # of spec §16 ("no silent pass on a missing command" covers an ENABLED gate with nothing to run; this
 # covers a DISABLED gate with something TO run).
@@ -13,7 +13,7 @@
 #     falls back to a filename-pattern scan (no execution, ever) when that's empty — this is what catches
 #     the real-world case above, where the suite lives in a subdir with no root-level marker.
 #   - `[DRIFT]` (no `reason` recorded on the gate) is a DIFFERENT signal from `[SKIP]`, distinct enough
-#     that /ship's orchestration (SKILL.md) PAUSES for an explicit acknowledgment — same weight as the
+#     that /shipgate's orchestration (SKILL.md) PAUSES for an explicit acknowledgment — same weight as the
 #     existing "no command detected" guard for an ENABLED gate.
 #   - `[DRIFT-ACK]` (a `reason` IS recorded) does NOT pause — the human already made and DATED a conscious
 #     decision; nagging every ship for something already decided is exactly the "trains people to ignore
@@ -171,7 +171,7 @@ JSON
 arc=0; aout=$(bash "$SG" run "$A" 2>&1) || arc=$?
 assert_contains "$aout" "[DRIFT] tests:" "run: disabled tests + detected capability => [DRIFT] line"
 assert_contains "$aout" "test_x.py" "run: [DRIFT] line names the detected evidence"
-assert_contains "$aout" "/ship doctor" "run: [DRIFT] line points at the fix-it tool"
+assert_contains "$aout" "/shipgate doctor" "run: [DRIFT] line points at the fix-it tool"
 case "$aout" in *"[SKIP] tests"*) assert_eq "silent-skip" "no-silent-skip" "run: tests must NOT ALSO print a plain [SKIP] when DRIFT fires";; *) : ;; esac
 
 # Case B: same repo shape, but lint/typecheck have nothing to detect (no .eslintrc, no tsconfig anywhere)

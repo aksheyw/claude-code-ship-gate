@@ -155,7 +155,7 @@ absent_or_present(){ [ -f "$(marker)" ] && echo present || echo absent; }
 addremote(){ local u="$ROOT/r$N/$1.git"; git init -q --bare "$u"; git -C "$u" fetch -q "$W" "$(git -C "$W" rev-parse --abbrev-ref HEAD):main"
   git -C "$W" remote add "$1" "$u"; git -C "$W" fetch -q "$1"; BU="$u"; }
 
-# T17: remotes origin + backup; the key commit is on backup/main only. /ship pushes to origin => it must be scanned.
+# T17: remotes origin + backup; the key commit is on backup/main only. /shipgate pushes to origin => it must be scanned.
 mk main; addremote backup; commit_file k.txt "k=\"$KEY\""; git -C "$BU" fetch -q "$W" main:main; git -C "$W" fetch -q backup; scan
 assert_eq "$RC" "1" "T17: key only on backup/main, unpushed to origin => scan rc 1"
 wm
@@ -174,10 +174,10 @@ assert_eq "$RC" "1" "T19: invalid UTF-8 line before a key line => rc 1"
 mk main; ln -s /nonexistent/target "$W/dangling"; git init -q "$W/nested"; mkdir "$W/plain"; echo fine > "$W/plain/a.txt"; scan
 assert_eq "$RC" "0" "T20: untracked symlink/nested repo/dir, all clean => rc 0"
 
-# T21: /ship off sentinel present + key committed => write-marker still writes a marker.
+# T21: /shipgate off sentinel present + key committed => write-marker still writes a marker.
 mk main; mkdir -p "$W/.git/shipgate"; : > "$W/.git/shipgate/disabled"; commit_file k.txt "k=\"$KEY\""; wm
-assert_eq "$RC" "0" "T21: /ship off => write-marker exits 0"
-assert_eq "$(absent_or_present)" "present" "T21: /ship off => marker written"
+assert_eq "$RC" "0" "T21: /shipgate off => write-marker exits 0"
+assert_eq "$(absent_or_present)" "present" "T21: /shipgate off => marker written"
 
 # T22: master-only repo, no mainBranch, no origin/HEAD => write-marker exits 2 and names mainBranch.
 mk master; wm
@@ -189,7 +189,7 @@ mk main; printf '{ not json' > "$W/.shipgate.json"; commit_file k.txt "k=\"$KEY\
 assert_eq "$([ "$RC" -ne 0 ] && echo nonzero || echo zero)" "nonzero" "T23: malformed config + key => non-zero"
 assert_eq "$(absent_or_present)" "absent" "T23: malformed config + key => no marker"
 
-# T24 (post-change review, Codex): /ship always runs `git push origin <protected>` (SKILL.md step 9), whatever
+# T24 (post-change review, Codex): /shipgate always runs `git push origin <protected>` (SKILL.md step 9), whatever
 # branch.main.remote says. With branch.main.remote=backup and the key commit already on backup/main, excluding
 # backup's history scanned nothing and the marker blessed a push that sends the key to origin.
 mk main; addremote backup; git -C "$W" config branch.main.remote backup
@@ -298,7 +298,7 @@ git -C "$W" config remote.origin.fetch '+refs/heads/dev:refs/remotes/origin/dev'
 scan --marker
 assert_eq "$RC" "1" "T33: narrowed fetch refspec + set-url, stale origin/main => --marker rc 1"
 
-# T34: an untracked Latin-1 text file with no secret must not block every /ship (sed: illegal byte sequence).
+# T34: an untracked Latin-1 text file with no secret must not block every /shipgate (sed: illegal byte sequence).
 mk main; printf '\351tude\n' > "$W/note.txt"
 RC=0; OUT=$( cd "$W" && LC_ALL=en_US.UTF-8 bash "$SCAN" 2>&1 ) || RC=$?
 assert_eq "$RC" "0" "T34: untracked Latin-1 note, no secret, UTF-8 locale => rc 0"
@@ -343,7 +343,7 @@ assert_eq "$(git -C "$W" rev-parse -q --verify refs/remotes/origin/other >/dev/n
 assert_eq "$(git -C "$W" rev-parse -q --verify refs/shipgate/scan/origin/other >/dev/null && echo present || echo absent)" "present" "T38: the scan namespace was filled"
 
 # T39: a new repo, no commit yet, origin set. The default scan must still scan staged and untracked content and
-# exit 0 when clean (before: `git log HEAD` failed => rc 2 and the first /ship could not start).
+# exit 0 when clean (before: `git log HEAD` failed => rc 2 and the first /shipgate could not start).
 N=$((N+1)); W="$ROOT/r$N/work"; UP="$ROOT/r$N/up.git"; git init -q -b main "$W"; git init -q --bare "$UP"
 git -C "$W" remote add origin "$UP"; echo fine > "$W/a.txt"; git -C "$W" add a.txt; scan
 assert_eq "$RC" "0" "T39: unborn branch + origin, clean staged file => rc 0"

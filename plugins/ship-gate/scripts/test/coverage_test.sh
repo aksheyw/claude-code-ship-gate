@@ -6,7 +6,7 @@
 #
 # THE FIX, in this project's own idiom (deterministic engineering decides what must not be got wrong; the
 # agent judges): `ship-gate.sh changed-files` emits the authoritative list of files in the shipped change,
-# computed in bash from git — not from the model's reading of the diff. /ship then requires the reviewer to
+# computed in bash from git — not from the model's reading of the diff. /shipgate then requires the reviewer to
 # account for every path on that list before the gate can go green (SKILL.md step 4).
 #
 # Deliberately NOT a new deterministic gate: it produces a manifest, never a pass/fail. The runner keeps
@@ -28,7 +28,7 @@ outA=$(bash "$SG" changed-files "$A")
 assert_contains "$outA" "src/one.js" "changed-files: committed file on a feature branch is listed"
 assert_contains "$outA" "src/two.js" "changed-files: every committed file is listed, not just the first"
 
-# --- staged, unstaged and untracked all count: /ship runs the gates BEFORE committing, so a file that is
+# --- staged, unstaged and untracked all count: /shipgate runs the gates BEFORE committing, so a file that is
 # --- only staged (or not yet added) is still part of what is about to ship and must be reviewed ---------
 B=$(mk); git -C "$B" checkout -qb feature
 : > "$B/tracked.js"; commit_on "$B" base
@@ -89,7 +89,7 @@ hrc=0; bash "$SG" changed-files "$H" >/dev/null || hrc=$?
 assert_eq "$hrc" "0" "changed-files: always exits 0 — it reports scope, it does not gate"
 
 # --- ON THE PROTECTED BRANCH ITSELF, committed-but-unpushed work MUST be listed (2026-08-15, a production project
-# --- S173: /ship ran from `main` with 6 unpushed commits and the manifest returned 4 files for a push
+# --- S173: /shipgate ran from `main` with 6 unpushed commits and the manifest returned 4 files for a push
 # --- that carried 45, sixteen of them on the money path. `merge-base main HEAD` == HEAD when you ARE on
 # --- main, so the committed range collapsed to empty and only the dirty worktree was left. The push
 # --- target — the protected branch's REMOTE ref — is the right base there. The gate reported 4/4 files

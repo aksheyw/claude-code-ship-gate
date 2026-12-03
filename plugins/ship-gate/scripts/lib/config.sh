@@ -89,7 +89,7 @@ sg_change_base(){ local dir="$1" p base head
 # sg_push_base <dir> — sg_change_base, plus the case it cannot see: HEAD sitting ON the protected branch
 # with commits that have not been pushed yet.
 #
-# WHY (a production project, 2026-08-15): /ship ran from `main` with six unpushed commits. sg_change_base asks
+# WHY (a production project, 2026-08-15): /shipgate ran from `main` with six unpushed commits. sg_change_base asks
 # for `merge-base <protected> HEAD`, which IS HEAD when you are on the protected branch, so the `!= head`
 # guard returns "" and the committed range vanishes. The manifest then described only the dirty worktree:
 # it reported FOUR files (two untracked strays and one modified doc) for a push that carried FORTY-FIVE,
@@ -116,7 +116,7 @@ sg_change_base(){ local dir="$1" p base head
 # nothing. The manifest wants the true denominator; the suite scoper wants to err toward running more.
 #
 # NO REMOTE AT ALL => "" and the caller falls back to the worktree. A repo with no remote cannot push, so
-# there is nothing to be the denominator OF, and listing its whole history would be noise on every /ship.
+# there is nothing to be the denominator OF, and listing its whole history would be noise on every /shipgate.
 # Nothing unpushed, unborn HEAD, or not a repo => "" the same way. bash-3.2-safe: no mapfile, and every
 # command substitution is guarded so `set -euo pipefail` cannot abort a function documented to always
 # exit 0.
@@ -138,11 +138,11 @@ sg_push_base(){ local dir="$1" base p oldest parent
 # changeset a model reviews a subset and still reports "looks good", and nothing previously asserted
 # otherwise; the deterministic tier had no say in WHICH files were examined. This is the same split the
 # rest of the plugin runs on: engineering decides the part that must not be got wrong (the file list), the
-# agent does the part that needs judgment (whether the code is any good). /ship diffs the reviewer's
+# agent does the part that needs judgment (whether the code is any good). /shipgate diffs the reviewer's
 # claimed coverage against this list before the gate may go green (SKILL.md step 4).
 #
 # It is a MANIFEST, never a gate: it always exits 0 and never blocks a push. Same four sources as
-# sg_suite_in_scope, for the same reason — /ship runs the gates BEFORE committing, so a staged or
+# sg_suite_in_scope, for the same reason — /shipgate runs the gates BEFORE committing, so a staged or
 # brand-new untracked file is part of what ships and must be reviewed. core.quotePath=false keeps
 # non-ASCII paths byte-exact (git would otherwise emit "caf\303\251.js", which a reviewer cannot match
 # against the real diff). Ignored files are excluded by --exclude-standard / git's own rules.
@@ -160,7 +160,7 @@ sg_changed_files(){ local dir="$1" root base
   return 0; }
 # sg_suite_in_scope <dir> <gate-key> <idx> <base>  -> exit 0 = run, 1 = skip.
 # A `when`-conditional suite (P1) runs iff a changed file matches its `when` git-pathspecs, matched against
-# the committed range (base..HEAD) AND unstaged-tracked AND STAGED AND UNTRACKED-new files: /ship runs the
+# the committed range (base..HEAD) AND unstaged-tracked AND STAGED AND UNTRACKED-new files: /shipgate runs the
 # gates BEFORE committing, so a newly staged/untracked suite's files MUST count, else that suite is silently
 # skipped (the exact false all-clear this fix kills). omitted/empty `when` => always run; base "" => fail-safe
 # RUN. git does the glob match (pathspec '*' spans '/'; brace globs {a,b} are unsupported — list separately).
@@ -205,7 +205,7 @@ sg_suite_in_scope(){ local dir="$1" key="$2" i="$3" base="$4" wt g out root
 # Worktree-safe git-dir helpers (raw rev-parse output; callers join to the repo dir as needed).
 sg_git_dir(){ git -C "$1" rev-parse --git-dir 2>/dev/null || echo ".git"; }
 sg_git_common_dir(){ git -C "$1" rev-parse --git-common-dir 2>/dev/null || echo ".git"; }
-# Absolute path to the per-repo disable sentinel (/ship off writes it; the hook reads it). MUST resolve
+# Absolute path to the per-repo disable sentinel (/shipgate off writes it; the hook reads it). MUST resolve
 # to the same path the hook computes (check-push.sh ladder step 4): anchor --git-common-dir to the repo
 # ROOT (not the caller's CWD) so it is correct from a subdir, and join a relative result to the root so
 # it is correct in a linked worktree (where it is the shared common dir). Echoes "" when not in a repo.

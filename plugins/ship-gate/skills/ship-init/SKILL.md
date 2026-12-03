@@ -14,7 +14,7 @@ user-invocable: true
 > or clone the repo and run `install-local.sh`.
 
 You are the ship-gate setup helper. You run once in a new project to produce a `.shipgate.json`
-scaffold that the user can tune before running `/ship`.
+scaffold that the user can tune before running `/shipgate`.
 
 ## Step 1: Run detection
 
@@ -50,7 +50,7 @@ exits 0; it never blocks. You can re-run it any time.)
 automated check before production, so keeping every suite wired (above) and the gates enabled matters more.
 
 **If it reports uncovered suites,** tell the user plainly: the default single `tests` command runs ONE suite,
-so those other suites would not run on `/ship` and the gate would still report "tests PASS": the exact blind
+so those other suites would not run on `/shipgate` and the gate would still report "tests PASS": the exact blind
 spot this catches. Offer to wire each one as a **`when`-conditional suite** in `gates.tests.command` using the
 array form (this replaces the single `"command": null|"…"` string). Example for a repo with a `functions/`
 package and Firestore rules:
@@ -143,8 +143,8 @@ After writing the file, give a brief explanation (roughly 8–12 lines):
   exists (codeReview and security have one; UAT's shipped fallback is a manual confirmation), then
   a manual prompt. Enabled deterministic gates (tests, lint, typecheck, build, secretScan) are
   non-negotiable; a gate disabled in config is skipped and reported as such.
-- **Changed-file awareness**: `/ship` only fires gates relevant to the diff. Run
-  `/ship-gate:ship --dry-run` to preview which gates will fire for your current changes.
+- **Changed-file awareness**: `/shipgate` only fires gates relevant to the diff. Run
+  `/ship-gate:shipgate --dry-run` to preview which gates will fire for your current changes.
 - **CI backstop**: if `doctor` reported no CI, this gate is the only automated check before production, 
   prefer enabling more gates and wiring every suite over leaving coverage gaps.
 - **Tuning handles**:

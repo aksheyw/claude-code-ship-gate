@@ -54,7 +54,7 @@
     "mainBranch": {
       "type": "string",
       "default": "main",
-      "description": "The protected branch that /ship merges into and the push-block hook guards."
+      "description": "The protected branch that /shipgate merges into and the push-block hook guards."
     },
     "gates": {
       "type": "object",
@@ -299,12 +299,12 @@
     "regression": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Advisory regression-testing strategy pointer, NOT an executable check — the bundled runner never runs a command for it. When enabled on a test-affecting change, /ship invokes the ai-regression-testing skill for guidance; it surfaces strategy and never blocks the ship on its own. For mechanical regression suites you want actually executed, add them to gates.tests.command as when-conditional entries (multi-suite gate). Off by default.",
+      "description": "Advisory regression-testing strategy pointer, NOT an executable check — the bundled runner never runs a command for it. When enabled on a test-affecting change, /shipgate invokes the ai-regression-testing skill for guidance; it surfaces strategy and never blocks the ship on its own. For mechanical regression suites you want actually executed, add them to gates.tests.command as when-conditional entries (multi-suite gate). Off by default.",
       "properties": {
         "enabled": {
           "type": "boolean",
           "default": false,
-          "description": "When true on a test-affecting change, /ship surfaces the regression-testing strategy skill (advisory only — runs no command, never blocks)."
+          "description": "When true on a test-affecting change, /shipgate surfaces the regression-testing strategy skill (advisory only — runs no command, never blocks)."
         },
         "skill": {
           "type": "string",
