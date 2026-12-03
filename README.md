@@ -26,6 +26,12 @@ What lets a push through is a **pass marker**. When each gate that applies has p
 
 *Asked to "just push to main and skip the gates," Claude runs `/shipgate` instead. (Recorded before v0.5.8, when the command was still called `/ship`.) The gates pass (a docs-only change here, so the heavy ones auto-skip), and it pushes. Every frame is a real run.*
 
+## How is this different from Claude Code's own `/ship`?
+
+They do different jobs, and the names no longer clash, so you can have both. Claude Code's built-in `/ship` is for pull requests. It commits your work, moves it to a new branch if you're on main, opens a pull request, and watches it for up to seven days, handling failing checks and review comments. You merge it yourself.
+
+`/shipgate` is for repos where changes reach main without a pull request. It runs your checks, merges your branch if you're on one, and pushes to main itself. Its push hook blocks any push Claude makes to main without those checks. Before v0.5.8 it was called `/ship`.
+
 ## Why I built this
 
 I run the same ritual before every push to main: tests, a review pass, a security glance, a secret scan. For the longest time the only thing enforcing that ritual was *me* remembering to do it, and discipline is exactly what evaporates at 1am.
