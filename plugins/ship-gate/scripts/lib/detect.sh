@@ -31,6 +31,17 @@ sg_detect_deploy(){ local d="$1"
   [ -f "$d/fly.toml" ] && { printf '%s\n' "Fly.io"; return; }
   [ -f "$d/render.yaml" ] && { printf '%s\n' "Render"; return; }
   [ -f "$d/firebase.json" ] && { printf '%s\n' "Firebase"; return; }
+  # v0.5.9 (N4): one folder down too. A monorepo's web/ app deploys from web/vercel.json, and detect used to say
+  # "no deploy target" while every push to main deployed to production (Blog F-S159-10, F-S186-1). Root configs
+  # still win. Only Vercel and Netlify, the two that are set per app folder; deeper folders are out of scope.
+  local s n
+  for s in "$d"/*/; do
+    [ -d "$s" ] || continue
+    n=$(basename "$s")
+    case "$n" in node_modules|vendor) continue ;; esac
+    { [ -f "${s}vercel.json" ] || [ -d "${s}.vercel" ]; } && { printf 'Vercel (%s/)\n' "$n"; return; }
+    [ -f "${s}netlify.toml" ] && { printf 'Netlify (%s/)\n' "$n"; return; }
+  done
   printf '%s\n' ""; }
 # P2 (S149): emit one line per suite the single configured tests.command would silently SKIP (the gap that
 # motivated S149). ADVISORY only — `doctor` wraps each line in a [WARN] and never blocks. Four kinds, each a clear
@@ -123,6 +134,9 @@ sg_capability_files(){ local d="$1" kind="$2" f base any=0
       # anything that no longer exists, or drift would count it and name a file the reader cannot open.
       [ -e "$d/$f" ] || continue
       case "$f" in */node_modules/*|node_modules/*|*/vendor/*|vendor/*) continue ;; esac
+      # v0.5.9 (N6): an archive/ folder holds retired work nobody runs; its tests and package.json files raised
+      # drift warnings for suites that do not exist (resume repo, 2026-08-25). Matched as a whole path segment.
+      case "/$f" in */archive/*) continue ;; esac
       base="${f##*/}"
       if sg_capability_match "$base" "$kind"; then printf '%s\n' "$f"; fi
     done < <(git -C "$d" ls-files -z --cached --others --exclude-standard 2>/dev/null)
@@ -134,6 +148,7 @@ sg_capability_files(){ local d="$1" kind="$2" f base any=0
   fi
   while IFS= read -r f; do
     [ -n "$f" ] || continue
+    case "/${f#"$d"/}" in */archive/*) continue ;; esac   # v0.5.9 (N6), relative so a repo INSIDE an archive/ still works
     base="${f##*/}"
     if sg_capability_match "$base" "$kind"; then printf '%s\n' "${f#"$d"/}"; fi
   done < <(find "$d" -not -path '*/node_modules/*' -not -path '*/.git/*' -not -path '*/vendor/*' -type f 2>/dev/null)

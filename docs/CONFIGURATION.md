@@ -65,6 +65,7 @@ Draft-07) gives editor autocomplete.
 | `regression.enabled` | `false` | Advisory only: surfaces the `ai-regression-testing` strategy skill on test-affecting changes (guidance: it runs no command and never blocks). For regression *suites* you want actually executed, add them to a multi-suite `gates.tests.command`. |
 | `hotfix.skipGates` | `["uat","regression","audit","deep"]` | Gates skipped on `--hotfix`. Tests, codeReview, secretScan, and security are always kept. |
 | `markerTtlSeconds` | `900` | How long a gate-pass marker stays valid before it expires. |
+| `gates.uat.skill` | `"verify"` | The skill `/shipgate` runs for a UI check. ship-gate does not ship one called `verify`. If you have no skill by that name, `/shipgate` asks you to confirm by hand instead. |
 
 ## Multi-suite test gates (monorepos)
 

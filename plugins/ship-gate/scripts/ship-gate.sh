@@ -148,6 +148,36 @@ case "$cmd" in
         fi
       done
     fi
+    # v0.5.9 (N12): is the push-block hook actually there? After a machine restore settings.json can point at a
+    # script that no longer exists. The hook then never runs and pushes to main are not gated, with no message
+    # (claude-harness S10-42). Advisory like the rest of doctor: it warns and never changes the exit code.
+    _hookfound=0
+    _H="${HOME:-}"
+    for _sf in "$_H/.claude/settings.json" "$_H/.claude/settings.local.json"; do
+      [ -f "$_sf" ] || continue
+      if ! _cmds=$(jq -r '[.hooks.PreToolUse? // [] | .. | objects | .command? | strings | select(test("check-push\\.sh"))] | .[]' "$_sf" 2>/dev/null); then
+        sg_log warn "could not read $_sf as JSON, so whether the push-block hook is installed is unknown"; _hookfound=2; continue
+      fi
+      while IFS= read -r _c; do
+        [ -n "$_c" ] || continue
+        _p=$(printf '%s' "$_c" | sed -nE 's/.*"([^"]*check-push\.sh)".*/\1/p') || _p=""
+        [ -n "$_p" ] || { _p=$(printf '%s' "$_c" | sed -nE "s/.*'([^']*check-push\\.sh)'.*/\\1/p") || _p=""; }
+        [ -n "$_p" ] || { _p=$(printf '%s' "$_c" | grep -oE "[^[:space:]'\"]*check-push\.sh" | head -1) || _p=""; }
+        _p=${_p//'${HOME}'/$_H}; _p=${_p//'$HOME'/$_H}; case "$_p" in "~/"*) _p="$_H/${_p#\~/}" ;; esac
+        _hookfound=1
+        if [ -n "$_p" ] && [ -f "$_p" ]; then sg_log pass "push-block hook installed: $_p"
+        else sg_log warn "push-block hook points at a missing script: ${_p:-$_c}. Pushes to main are NOT gated until it exists. Re-run install-local.sh"; fi
+      done <<EOF
+$_cmds
+EOF
+    done
+    if [ "$_hookfound" = 0 ]; then
+      if jq -e '(.plugins // {}) | keys | any(startswith("ship-gate@"))' "$_H/.claude/plugins/installed_plugins.json" >/dev/null 2>&1; then
+        sg_log pass "push-block hook installed as a plugin (ship-gate)"
+      else
+        sg_log warn "no push-block hook found in ~/.claude/settings.json and no ship-gate plugin installed. Pushes to main are NOT gated"
+      fi
+    fi
     exit 0 ;;
   # `help` is a legitimate request and exits 0; any UNRECOGNISED operation exits 2. A typo'd subcommand
   # used to print usage and exit 0, so a CI step or wrapper running `ship-gate.sh rum` and trusting the

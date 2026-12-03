@@ -5,6 +5,30 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.5.9] - 2026-12-04
+
+### Fixed
+- **A pass can no longer be used to push to a place other than origin.** The secret scan behind a pass checks only
+  the commits origin does not have yet. A push to another remote, a URL or a folder could send commits nobody
+  scanned. The push hook now blocks it and says to push with `git push origin <branch>`. A plain `git push`
+  still works when it goes to origin. A repo with no remote called origin is not affected: there the scan already
+  reads every commit. A push that could point origin somewhere else for that one command (`git -c ...`,
+  `GIT_CONFIG_...=` before `git`, or `--repo`) is also blocked. The hook reads quotes the way the shell does, so a
+  quoted path with spaces or a commit message that mentions `git push` is not blocked. A push command over 200 KB
+  is blocked as too long to check: a slow check would time out, and a timed-out hook lets the push through.
+- **A deploy setup one folder down is now found.** `vercel.json`, `.vercel/` or `netlify.toml` inside a folder
+  such as `web/` used to be missed, so `/shipgate` did not warn that pushing main deploys to production.
+- **`archive/` folders no longer raise config-drift warnings.** Old tests or a `package.json` in a folder called
+  `archive` made ship-gate think the repo had a test suite or build nobody had turned on.
+
+### Added
+- **`/shipgate doctor` checks that the push hook is installed.** It warns when `settings.json` points the hook at a
+  script that is not there, for example after restoring a machine. In that state pushes to main are not gated.
+
+### Docs
+- **`gates.uat.skill` is explained.** ship-gate does not include a `verify` skill. Without one, `/shipgate` asks
+  you to confirm the UI check by hand.
+
 ## [0.5.8] - 2026-12-03
 
 ### Changed

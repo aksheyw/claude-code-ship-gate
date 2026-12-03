@@ -553,4 +553,146 @@ M_AGE=$((NOW - 10#$M_TS))
 M_BRANCH=$(jq -r '.branch // empty' "$MARKER" 2>/dev/null) || M_BRANCH=""
 [ "$M_BRANCH" = "$TARGET" ] || _gate_fail "ship-gate pass is for branch '${M_BRANCH}', not '${TARGET}'. Re-run /shipgate."
 
+# --- v0.5.9 (Hole A): the push must go to ORIGIN ---
+# write-marker re-runs the secret scan on what ORIGIN does not have yet (secret-scan.sh: R=origin). A valid marker
+# therefore says nothing about a push to another remote, a URL or a path: that push could send commits nobody
+# scanned. So every push in this command must name origin, or (bare push) resolve to origin the way git does.
+# No origin but other remotes: the scan excluded nothing and read every commit reachable from the branch, so any
+# remote is covered. No remotes at all: the scan read no commits, so no destination is covered.
+# Every read below falls back to a DENY (#68): a non-2 exit from this hook would ALLOW the push.
+_default_push_remote(){ local r=""
+  r=$(git -C "$REPO_ROOT" config --get "branch.$CUR.pushRemote" 2>/dev/null) || r=""
+  [ -n "$r" ] || { r=$(git -C "$REPO_ROOT" config --get remote.pushDefault 2>/dev/null) || r=""; }
+  [ -n "$r" ] || { r=$(git -C "$REPO_ROOT" config --get "branch.$CUR.remote" 2>/dev/null) || r=""; }
+  [ -n "$r" ] || r=origin
+  printf '%s\n' "$r"; }
+# _DEST_AWK: print the destination of every `git ... push` in the command, one per line; "@DEFAULT@" for a push
+# that names none (git then picks pushRemote / pushDefault / the branch remote / origin). One O(n) awk pass, like
+# _AWK_PROG: bash ${s//x/y} is quadratic, took 23 s on an 8 KB command, and a hook that times out ALLOWS the push.
+# Output lines are "N" or "D:<word>", so no word in the command can pose as "no destination named".
+# A crude reader on purpose: the awk parser above already decided this IS a push; this only reads where it goes.
+# When unsure it prints a word that is not "origin", which denies (the safe direction):
+#   (git -c)  a push whose git carries -c / --config-env, which can repoint origin for this one command;
+#   (--repo)  a push that names its repository with --repo, whose precedence rules are easy to misread.
+_DEST_AWK='
+{ buf = buf (NR > 1 ? "\n" : "") $0 }
+function emit_tok() { if (started) { n++; tok[n] = cur; sep[n] = 0 }; cur = ""; clen = 0; started = 0 }
+# A word stops growing at 1024 characters: no git word, option or remote name is that long, and appending to a
+# huge word one character at a time is quadratic (30 s for a 1 MB quoted message without this cap).
+function add(x) { if (clen < 1024) { cur = cur x; clen++ }; started = 1 }
+END {
+  # Tokenize ONCE, honoring quotes the way the shell does, in one pass (measured: a 200 KB command, or a 200 KB
+  # quoted message, is checked in under 5 s; the hook times out at 15 s). Quote characters are removed; an unquoted
+  # separator (; & | ( ) newline backtick) becomes a separator token, so "git push" inside a quoted commit
+  # message, or a quoted -C path with spaces or parentheses, stays one ordinary word.
+  # Characters come from split(), not substr(): in BWK awk (macOS) substr re-walks the string on every call,
+  # which made this reader quadratic (16 s at 1 MB). Same technique as _AWK_PROG.
+  # A backslash-newline is removed where the shell removes it (unquoted, or inside double quotes), and NOT inside
+  # a comment, which always ends at the newline.
+  Q = "\047"; L = split(buf, ch, ""); n = 0; cur = ""; clen = 0; started = 0; qs = ""; bareop = 0
+  for (i = 1; i <= L; i++) {
+    c = ch[i]; pb = bareop; bareop = 0       # pb: the previous character was a bare (unquoted, unescaped) < or >
+    if (qs == Q) { if (c == Q) qs = ""; else add(c); continue }
+    if (qs == "A") {                       # ANSI-C quoting (dollar-quote): a backslash escapes the next character
+      if (c == "\\" && i < L) { add(ch[i + 1]); i++; continue }
+      if (c == Q) qs = ""; else add(c)
+      continue
+    }
+    if (qs == "\"") {
+      if (c == "\\" && i < L) {
+        d = ch[i + 1]
+        if (d == "\n") { i++; continue }
+        if (d == "\"" || d == "\\" || d == "$" || d == "`") { add(d); i++; continue }
+      }
+      if (c == "\"") qs = ""; else add(c)
+      continue
+    }
+    if (c == "\\" && i < L) { if (ch[i + 1] != "\n") add(ch[i + 1]); i++; continue }
+    if (c == "$" && i < L && ch[i + 1] == Q) { qs = "A"; started = 1; i++; continue }
+    if (c == Q || c == "\"") { qs = c; started = 1; continue }
+    if (c == "#" && !started) { while (i < L && ch[i + 1] != "\n") i++; continue }   # a comment, up to the newline
+    # & next to < or > is part of a redirection (>&2, 2>&1, &>file), not a command separator.
+    if (c == "&" && (pb || (i < L && ch[i + 1] == ">"))) { add(c); continue }
+    if (c == ";" || c == "&" || c == "|" || c == "(" || c == ")" || c == "\n" || c == "`") { emit_tok(); n++; tok[n] = ""; sep[n] = 1; continue }
+    if (c == " " || c == "\t") { emit_tok(); continue }
+    add(c); if (c == ">" || c == "<") bareop = 1
+  }
+  emit_tok(); n++; tok[n] = ""; sep[n] = 1
+  st = 0; skip = 0; have = 0; cfg = 0; envc = 0
+  # st: 0 = at command position, 1 = after git (global options), 2 = after push, 3 = some other command
+  for (i = 1; i <= n; i++) {
+    t = tok[i]
+    if (sep[i]) { if (st == 2 && !have) print "N"; st = 0; skip = 0; have = 0; cfg = 0; envc = 0; continue }
+    # skip counts words still owed to an option value or a redirection target. A redirection met while an option
+    # value is owed is not that value (--push-option 2>&1 ci.skip: ci.skip is the value).
+    if (skip > 0 && t !~ /[<>]/) { skip--; continue }
+    if (t ~ /[<>]/ && st != 2 && st != 3) {   # a redirection before or around the command word: not a word
+      pre = t; sub(/[<>].*$/, "", pre)
+      if (pre ~ /^[0-9]*&?$/) { if (t ~ /^[0-9]*&?[<>]+&?$/) skip++; continue }
+    }
+    if (st == 0) {
+      # Only the command word counts, like _AWK_PROG: "echo run git push to deploy" is not a push.
+      if (t ~ /^[A-Za-z_][A-Za-z0-9_]*=/) {
+        # An assignment before the command. Only the ones that can repoint origin for this command count.
+        if (t ~ /^(GIT_CONFIG[A-Z0-9_]*|GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|GIT_NAMESPACE|HOME|XDG_CONFIG_HOME)=/) envc = 1
+      }
+      else if (t == "git" || t ~ /\/git$/) { st = 1; cfg = envc }
+      # Shell keywords and simple wrappers leave the next word in command position: if git push ...; then ...
+      else if (t == "if" || t == "then" || t == "else" || t == "elif" || t == "do" || t == "while" || t == "until" || t == "!" || t == "{") { }
+      else if (t == "sudo" || t == "command" || t == "env" || t == "exec" || t == "time" || t == "nohup" || t ~ /^-/) { }
+      else st = 3
+    } else if (st == 1) {
+      if (t == "-c" || t == "--config-env") { cfg = 1; skip++ }
+      else if (t ~ /^-c./ || t ~ /^--config-env=/) cfg = 1
+      else if (t == "-C" || t == "--git-dir" || t == "--work-tree" || t == "--namespace" || t == "--super-prefix") skip++
+      else if (t ~ /^-/) { }
+      else if (t == "push") { st = 2; have = 0; if (cfg) { print "D:(git -c or GIT_ env)"; have = 1 } }
+      else st = 0
+    } else if (st == 2) {
+      if (have) continue
+      if (t ~ /[<>]/) {                    # a redirection is never the destination: 2>/dev/null, origin>/dev/null
+        pre = t; sub(/[<>].*$/, "", pre)      # origin2>x is the word origin2, but 2>x and &>x are only redirections
+        if (pre ~ /^[0-9]*&?$/) { if (t ~ /^[0-9]*&?[<>]+&?$/) skip++; continue }
+        t = pre
+      }
+      if (t == "--repo" || t ~ /^--repo=/) { print "D:(--repo)"; have = 1 }
+      else if (t == "-o" || t == "--push-option" || t == "--receive-pack" || t == "--exec" || t == "--recurse-submodules") skip++
+      else if (t ~ /^-[^-]/ && index(substr(t, 2), "o") == length(t) - 1) skip++   # -uo X: o is last, X is its value; -ohello carries its own
+      else if (t ~ /^-/) { }
+      else { print "D:" t; have = 1 }
+    }
+  }
+}'
+_REMS=$(git -C "$REPO_ROOT" remote 2>/dev/null) || _gate_fail "ship-gate: could not read this repo's remotes, so where this push goes is unknown. Re-run /shipgate."
+_HAS_ORIGIN=0; case $'\n'"$_REMS"$'\n' in *$'\n'origin$'\n'*) _HAS_ORIGIN=1 ;; esac
+if [ "$_HAS_ORIGIN" = 1 ] || [ -z "$_REMS" ]; then
+  # Over 200 KB the one-pass reader slows down (measured 1 s at 250 KB, 16 s at 1 MB; the hook times out at 15 s,
+  # and a timed-out hook ALLOWS the push). A real push command is short, so a huge one is denied outright.
+  [ "${#CMD}" -le 200000 ] || _gate_fail "ship-gate: this command is too long to check where the push goes. Run: git push origin ${TARGET} as its own command."
+  _DESTS=$(printf '%s' "$CMD" | awk "$_DEST_AWK" 2>/dev/null) || _DESTS=""
+  [ -n "$_DESTS" ] || _gate_fail "ship-gate: could not tell where this push goes. Push with: git push origin ${TARGET}"
+  # A for loop over the lines, not a here-document: a here-document needs a temp file, and where none can be
+  # written the loop would read nothing and fall through to exit 0 (Codex, 2026-12-04).
+  set -f; _OIFS=$IFS; IFS='
+'
+  for _d in $_DESTS; do
+    [ -n "$_d" ] || continue
+    # Every line is "N" (no destination named) or "D:<word>"; a word in the command can never look like "N".
+    case "$_d" in N) _d=$(_default_push_remote) ;; D:*) _d=${_d#D:} ;; *) _d="(unreadable)" ;; esac
+    if [ "$_d" = origin ]; then
+      [ "$_HAS_ORIGIN" = 1 ] && continue
+      # No remotes at all: git refuses "origin" unless it resolves as a path or through a url.*.insteadOf rewrite.
+      if [ ! -e "$REPO_ROOT/origin" ] && [ ! -e "$PWD/origin" ] \
+         && ! git -C "$REPO_ROOT" config --get-regexp '^url\..*\.(push)?insteadof$' 2>/dev/null | grep -qE '[[:space:]]origin$'; then
+        continue
+      fi
+    fi
+    if [ "$_HAS_ORIGIN" = 1 ]; then
+      _gate_fail "ship-gate: this push goes to '${_d}', not origin. The secret scan behind this pass only checked what origin does not have yet, so it cannot cover another destination. Push with: git push origin ${TARGET}"
+    fi
+    _gate_fail "ship-gate: this repo has no remotes, so the secret scan read no commits and a push to '${_d}' would send commits nobody scanned. Add the remote as origin, then re-run /shipgate."
+  done
+  IFS=$_OIFS; set +f
+fi
+
 exit 0
