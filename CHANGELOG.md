@@ -5,6 +5,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.5.12] - 2026-12-04
+
+### Added
+- **CI before merge (opt-in).** Engineering teams run the build server's tests on a branch and block the merge when
+  they fail. `/shipgate` merged on the laptop and pushed the protected branch itself, so CI only saw a change once it
+  was already there. On this repo that hid a red CI on main for five weeks while every local run passed. With
+  `gates.ci.enabled: true`, `/shipgate` pushes the branch (or a throwaway `shipgate-ci/<sha>` branch when shipping from
+  the protected branch), and the new `ship-gate.sh ci-wait` waits for every GitHub Actions run on that commit.
+  `write-marker` refuses (exit 5) unless CI passed on the exact content being shipped. Off by default; needs a GitHub
+  `origin`, the `gh` CLI and a workflow that runs on branch pushes.
+- This repo's own CI now runs on every branch push. Branch pushes run Linux only (about 1 minute); main and pull
+  requests also run macOS (about 10 minutes).
+
+### Fixed
+- **The installer was very slow on a Mac.** `install-local.sh` rewrote each skill file with a bash text replace. macOS
+  ships bash 3.2, where that replace slows down sharply as the file grows: one 24 KB skill file took 26 seconds. It now
+  uses `jq`, which the installer already needed. On a Mac the two install test files went from 513 seconds to 4, and
+  the whole suite from 585 seconds to 241.
+
 ## [0.5.11] - 2026-12-04
 
 ### Added

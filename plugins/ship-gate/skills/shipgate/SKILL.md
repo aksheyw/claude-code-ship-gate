@@ -196,6 +196,23 @@ reports WITHOUT pushing.
 9. **Integrate + push (on green; auto-merge included), in this order so the marker matches the pushed commit.**
    - **HARD RULE: `write-marker` and the `git push` MUST be TWO SEPARATE Bash tool calls. NEVER combine them in one command (no `… write-marker … && git push …`).** The push-block hook is a *PreToolUse* hook: it reads the pass marker BEFORE the command runs, so a marker written in the SAME command has not taken effect yet and the push is rejected ("pass is for a different commit"). The bullets below are deliberately separate calls for exactly this reason.
    Use the resolved **protected branch** (the `protected-branch` from Live state) everywhere below.
+   - **CI before merge (only when `gates.ci.enabled` is `true` in `.shipgate.json`; otherwise skip this bullet).**
+     The build server must pass on the exact content you ship before it reaches `<protected>`. Every git command
+     below is its own Bash call (the push-block hook judges each push on its own).
+     - **On a feature branch:** run `git fetch origin <protected>`. For each of `origin/<protected>` and `<protected>`, if
+       `git merge-base --is-ancestor <it> HEAD` fails, run `git merge --no-edit <it>` on the branch (a conflict HALTS, P8-8),
+       so the merge below changes no file. Then
+       `git push origin <branch>`, then `bash "${CLAUDE_PLUGIN_ROOT}/scripts/ship-gate.sh" ci-wait . <branch>`.
+     - **On `<protected>` itself** (commits not on origin yet): CI can only see a pushed branch, so make a throwaway one:
+       `git switch -c shipgate-ci/<first 12 chars of HEAD>`, then `git push origin shipgate-ci/<same>`, then
+       `bash "${CLAUDE_PLUGIN_ROOT}/scripts/ship-gate.sh" ci-wait . shipgate-ci/<same>`, then
+       `git push origin --delete shipgate-ci/<same>`, then `git switch <protected>` and `git branch -D shipgate-ci/<same>`.
+       Do this clean-up whatever `ci-wait` returned, BEFORE you stop or report, so the user is never left on the
+       throwaway branch.
+     - `ci-wait` waits (up to `gates.ci.timeoutMinutes`, default 20) for every GitHub Actions run on that commit. A CI
+       failure **STOPS the ship**: report the failed run's link and do not merge. "still running" at the limit: run
+       `ci-wait` once more (on the throwaway path, before the clean-up). "no CI run found": the workflow does not run on that branch; stop and tell the user.
+     Then continue below. A merge of an up-to-date branch changes no file, so the CI receipt still matches.
    - **If on a feature branch (auto-merge: P8-9):** run the **merge guard**, `git log <protected>..<branch> --oneline`.
      If there are pending commits AND not all gates passed, PAUSE EXPLICITLY:
      `[WARN] MERGE GUARD: N commits pending; gates not fully passed: [list]; pushing to <protected> may deploy to
@@ -206,7 +223,7 @@ reports WITHOUT pushing.
      never leave a conflicted or partial state, never `--force`.** HEAD is now the merge commit.
    - **Write the marker now** (every REQUIRED gate passed: the only way we reach here):
      `bash "${CLAUDE_PLUGIN_ROOT}/scripts/ship-gate.sh" write-marker . <hotfix-bool>` (`true` under `--hotfix`, else
-     `false`). It first re-runs the secret scan on the exact commits the push will send; if that exits non-zero, **STOP, report it, and do not push** (no marker is written). Exit 4 means a review receipt is missing or the code changed after the review: run the helper skill it names (Skill tool) on the current change, then run write-marker again, at most twice. Never record a receipt by hand for a review that did not run. It then records the **resolved protected branch + that branch's tip commit** (the commit a
+     `false`). It first re-runs the secret scan on the exact commits the push will send; if that exits non-zero, **STOP, report it, and do not push** (no marker is written). Exit 4 means a review receipt is missing or the code changed after the review: run the helper skill it names (Skill tool) on the current change, then run write-marker again, at most twice. Never record a receipt by hand for a review that did not run. Exit 5 means CI has not passed on this exact content (for example `<protected>` moved during the wait): redo the CI-before-merge bullet on the current content, at most once more. Never write the CI receipt by hand. It then records the **resolved protected branch + that branch's tip commit** (the commit a
      `git push origin <protected>` will land: NOT the checked-out HEAD), in the repo's **shared (common)
      git-dir**, so the push-block hook honors it from any linked worktree. On `<protected>` directly its tip
      is HEAD; after a feature-branch merge its tip is the merge commit: either way the marker matches the

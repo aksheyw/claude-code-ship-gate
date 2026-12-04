@@ -205,6 +205,33 @@
               "description": "UAT resolution mode. Only confidence-scoring is implemented."
             }
           }
+        },
+        "ci": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "CI before merge (v0.5.12). When enabled, write-marker refuses (exit 5) unless GitHub Actions passed on the exact content being shipped; /shipgate pushes the branch and runs ci-wait first. Needs a GitHub origin, gh, and a workflow that runs on pushes to non-protected branches. Off by default.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": false,
+              "description": "Whether CI must pass before the merge."
+            },
+            "timeoutMinutes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1440,
+              "default": 20,
+              "description": "How long ci-wait waits for the runs to finish."
+            },
+            "reason": {
+              "type": "string",
+              "description": "Why this gate is disabled, if it is — see gates.tests.reason."
+            },
+            "since": {
+              "type": "string",
+              "description": "Free-form date the 'reason' was recorded — see gates.tests.since."
+            }
+          }
         }
       }
     },

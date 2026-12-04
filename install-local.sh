@@ -164,15 +164,17 @@ mkdir -p "$AGENTS_DST"
 # Trailing newlines are preserved via the append-x / strip-x pattern.
 # ---------------------------------------------------------------
 rewrite_file() {
-  local f="$1" content
-  # Read preserving trailing newline(s): append x, then strip it.
-  content=$(cat "$f"; printf 'x'); content=${content%x}
-  # (a) Replace the literal ${CLAUDE_PLUGIN_ROOT} token with the absolute path.
-  # Single-quotes around the pattern make it a literal match (no variable expansion).
-  content=${content//'${CLAUDE_PLUGIN_ROOT}'/$PLUGIN_ROOT_ABS}
-  # (b) Strip the plugin command namespace (safe: 'ship-gate:' has a colon; paths use 'ship-gate/').
-  content=${content//ship-gate:/}
-  printf '%s' "$content" > "$f"
+  local f="$1" tmp
+  # v0.5.12: jq split/join, not bash ${content//x/y}. macOS ships bash 3.2, where that replace is quadratic: one
+  # 24 KB SKILL.md took 26 s (measured 2026-12-04), which made the install tests 70% of the suite on a Mac.
+  # split/join is a literal match, so special characters in the path (&, |, \) are never misread, and -j writes the
+  # text back byte for byte (trailing newlines kept).
+  # (a) the literal ${CLAUDE_PLUGIN_ROOT} token -> the absolute plugin root; (b) strip the 'ship-gate:' namespace
+  # (safe: it has a colon; paths use 'ship-gate/').
+  tmp="$f.sgtmp.$$"
+  jq -Rsj --arg t '${CLAUDE_PLUGIN_ROOT}' --arg p "$PLUGIN_ROOT_ABS" \
+    'split($t) | join($p) | split("ship-gate:") | join("")' "$f" > "$tmp" \
+    && mv "$tmp" "$f" || { rm -f "$tmp"; echo "ERROR: could not rewrite $f" >&2; return 1; }
 }
 
 # ---------------------------------------------------------------

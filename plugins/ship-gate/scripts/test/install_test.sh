@@ -50,6 +50,11 @@ NAMESPACE_FILES=$(find "$FAKE/.claude/skills/" -name '*.md' -print0 | \
   xargs -0 grep -l 'ship-gate:' 2>/dev/null || true)
 assert_eq "$([ -z "$NAMESPACE_FILES" ] && echo none || echo "$NAMESPACE_FILES")" "none" \
   "no ship-gate: namespace in any copied skill"
+# v0.5.12: the rewrite now uses jq; it must write a file with no tokens back byte for byte (no added newline).
+SRC_CHK="$DIR/../../skills/ship-review/references/code-review-checklist.md"
+DST_CHK="$FAKE/.claude/skills/ship-review/references/code-review-checklist.md"
+if grep -q 'ship-gate:\|CLAUDE_PLUGIN_ROOT' "$SRC_CHK"; then BYTES=has-tokens; elif cmp -s "$SRC_CHK" "$DST_CHK"; then BYTES=same; else BYTES=differ; fi
+assert_eq "$BYTES" "same" "a copied file with no tokens is byte-identical after the rewrite"
 
 # ---------------------------------------------------------------
 # Assert 4: ship/SKILL.md contains quoted absolute path to ship-gate.sh

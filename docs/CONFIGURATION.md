@@ -60,6 +60,8 @@ Draft-07) gives editor autocomplete.
 | `defaultEnabled` (global only) | `false` | **In `~/.shipgate.json` only.** `true` gates every repo that has no per-repo `.shipgate.json` (default-on). Set by `install-local.sh`; ignored inside a per-repo file. |
 | `gates.*.command` | `null` (auto-detect) | A string, `null` (auto-detect), or an **array** of `{command, when}` suites for multi-suite repos (see below). |
 | `gates.build.enabled` | `false` | Build gate is opt-in; flip to `true` when ready. |
+| `gates.ci.enabled` | `false` | CI before merge. When `true`, `/shipgate` pushes the branch, waits for its GitHub Actions runs (`ship-gate.sh ci-wait`), and `write-marker` refuses (exit 5) unless CI passed on the exact content being shipped. Needs a GitHub `origin`, the `gh` CLI signed in, and a workflow that runs on pushes to non-protected branches. |
+| `gates.ci.timeoutMinutes` | `20` | How long `ci-wait` waits for the runs to finish. |
 | `gates.*.upgrade` | `null` | External skill to prefer over the bundled default when installed. |
 | `gates.{tests,lint,typecheck,build}.reason` / `.since` | (unset) | Why a command gate is disabled, and when that was recorded, so the premise is auditable at ship time. When set, a config-drift signal becomes an informational `[DRIFT-ACK]` instead of a pausing `[DRIFT]`. |
 | `regression.enabled` | `false` | Advisory only: surfaces the `ai-regression-testing` strategy skill on test-affecting changes (guidance: it runs no command and never blocks). For regression *suites* you want actually executed, add them to a multi-suite `gates.tests.command`. |
