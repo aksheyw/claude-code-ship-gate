@@ -63,7 +63,7 @@ assert_eq "$([ $((T1 - T0)) -le 5 ] && echo fast || echo slow)" "fast" "R25: a 1
 assert_eq "$OUT25" "" "R25: ...and still allowed (it only pushes to origin)"
 LONG2="git push upstream main && echo $(head -c 150000 < /dev/zero | tr '\0' ';')"
 assert_contains "$(runj "$LONG2")" "deny" "R25b: a 150 KB command to another remote => deny"
-LONG3="git commit -m \"$(head -c 150000 < /dev/zero | tr '\0' 'x')\" && git push origin main"
+LONG3="git log --grep \"$(head -c 150000 < /dev/zero | tr '\0' 'x')\" && git push origin main"
 T0=$(date +%s); OUT25c=$(runj "$LONG3"); T1=$(date +%s)
 assert_eq "$([ $((T1 - T0)) -le 5 ] && echo fast || echo slow)" "fast" "R25c: a 150 KB quoted message is checked in under 5 s"
 assert_eq "$OUT25c" "" "R25c: ...and the push to origin is allowed"
@@ -81,8 +81,10 @@ newrepo; git remote add origin "$B1"; git remote add upstream "$B2"; mark
 # Quotes are honored: these are normal pushes to origin and must not be blocked (agy review, 2026-12-04).
 assert_eq "$(runj 'git -C "/tmp/My Projects/repo" push origin main')" "" "R31: -C with a quoted path containing spaces => allow"
 assert_eq "$(runj 'git -C "/tmp/repo (1)" push origin main')" "" "R32: -C with a quoted path containing parentheses => allow"
-assert_eq "$(runj 'git commit -m "docs: explain git push workflow" && git push origin main')" "" "R33: 'git push' inside a quoted commit message => allow"
-assert_eq "$(runj "git commit -m 'x; git push upstream main' && git push origin main")" "" "R35: a quoted ; git push upstream inside a message => allow"
+# v0.5.10: these use git log --grep (read-only), not git commit or git tag: another git command that can move a ref in the
+# same command as the push is now denied (checkpush_commitpush_test.sh). The quoting under test is the same.
+assert_eq "$(runj 'git log --grep "docs: explain git push workflow" && git push origin main')" "" "R33: 'git push' inside a quoted message => allow"
+assert_eq "$(runj "git log --grep 'x; git push upstream main' && git push origin main")" "" "R35: a quoted ; git push upstream inside a message => allow"
 git config remote.pushDefault upstream
 assert_eq "$(runj 'git push -o "k=a;b" origin main')" "" "R34: a quoted ; inside an -o value => allow"
 git config --unset remote.pushDefault
@@ -91,7 +93,7 @@ assert_contains "$(runj 'git push "up"stream main')" "deny" "R36: a remote name 
 assert_eq "$(runj 'git push --recurse-submodules on-demand origin main')" "" "R38: --recurse-submodules takes a value => allow"
 assert_eq "$(runj 'git push -uo ci.skip origin main')" "" "R39: bundled -uo takes a value => allow"
 assert_eq "$(runj 'git push origin main # later; git push upstream main')" "" "R40: a shell comment (even with a ; in it) is not a second push => allow"
-C41=$(printf 'git commit -m $\047it\\\047s ready\047 && git push origin main')   # an ANSI-C quoted message
+C41=$(printf 'git log --grep $\047it\\\047s ready\047 && git push origin main')   # an ANSI-C quoted message
 assert_eq "$(runj "$C41")" "" "R41: an ANSI-C quoted message => allow"
 assert_contains "$(runj 'git push origin main
 git push upstream main')" "deny" "R40b: a second push on the next line => deny"

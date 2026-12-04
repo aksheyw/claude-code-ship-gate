@@ -218,6 +218,21 @@ reports WITHOUT pushing.
      pushing <protected> may trigger a production deploy. Proceed? (yes/no)` and wait for "yes" before pushing.
    - `git push origin <protected>`. If the push is rejected (non-fast-forward), HALT and report: do not `--force`
      (P8-8). Then, if a feature branch was merged, offer to delete it.
+   - **If the push-block hook blocks the push, recover on your own (v0.5.10).** Every block says what it saw, why,
+     and ends with `Next step:`. Inside this ship command, follow it without asking the user:
+     - `this command runs 'git <x>' in the same command as a push`: run the `git <x>` part on its own, then the SAME push on
+       its own, unchanged (same remote, same flags). If that push is allowed, you are done. If it is blocked, handle
+       that block by the cases here.
+     - `pass is for a different commit` or `pass expired`: the tip changed or the pass is old. Go back to **step 2**
+       (classify the files again: the new commits may not be docs-only) and run every gate again on the new tip.
+       One push then carries the commits already checked and the new ones.
+     - `Next step: if this push was meant for origin, push with: git push origin <protected>`: only when this ship
+       was meant for origin, which is the normal case. Never drop a `--dry-run` or change the destination of a push
+       the user asked for: stop and ask instead.
+     - `Next step: none automatic` or `stop and ask`: stop and ask the user.
+     At most two recoveries per ship command, counted across re-runs. If the same block comes back, or a gate now
+     needs the user's decision, stop and report the block word for word. Never get past the hook any other way: no
+     `SHIPGATE_DISABLE`, no `/shipgate off`, no marker written by hand or outside step 9 after every gate passed.
 
 10. **Post-ship.** Verify the push succeeded (`git status`, confirm HEAD is on the remote). On a
     `--hotfix`, append the entry below to `DECISIONS.md`. If the project keeps session handoff notes,

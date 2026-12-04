@@ -180,7 +180,9 @@ assert_eq "$RC" "0" "T21: /shipgate off => write-marker exits 0"
 assert_eq "$(absent_or_present)" "present" "T21: /shipgate off => marker written"
 
 # T22: master-only repo, no mainBranch, no origin/HEAD => write-marker exits 2 and names mainBranch.
-mk master; wm
+# Remove origin/HEAD explicitly: where git's default branch is master (GitHub's runners), the fake upstream's HEAD is
+# master and git fetch (2.48+) records origin/HEAD, so the premise did not hold and CI failed from 2026-10-27 to 12-04.
+mk master; git -C "$W" remote set-head origin -d >/dev/null 2>&1 || true; wm
 assert_eq "$RC" "2" "T22: protected branch missing => rc 2"
 assert_contains "$OUT" "mainBranch" "T22: stderr tells the user to set mainBranch"
 

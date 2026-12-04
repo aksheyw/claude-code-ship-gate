@@ -874,8 +874,8 @@ assert_eq "$rc:$out" "0:" "MJ control: valid fresh marker => allow (exit 0, no o
 rm -f "$MJ/.git/shipgate/last-pass.json"
 
 # v0.5.8 rename: the deny reason points at /shipgate, never the built-in /ship.
-_mk_bad '{not json'; assert_contains "$(mjrun 'git push origin main' 2>/dev/null)" "Re-run /shipgate." "MJ rename: corrupt-marker reason names /shipgate"
-rm -f "$MJ/.git/shipgate/last-pass.json"; assert_contains "$(mjrun 'git push origin main' 2>/dev/null)" "Run /shipgate before pushing" "MJ rename: no-marker reason names /shipgate"
+_mk_bad '{not json'; assert_contains "$(mjrun 'git push origin main' 2>/dev/null)" "Next step: run /shipgate." "MJ rename: corrupt-marker reason names /shipgate"
+rm -f "$MJ/.git/shipgate/last-pass.json"; assert_contains "$(mjrun 'git push origin main' 2>/dev/null)" "Next step: run /shipgate." "MJ rename: no-marker reason names /shipgate"
 
 # v0.5.8: a numeric-looking ts with a leading zero ("08") broke bash arithmetic (invalid octal). The error skipped the
 # expiry test and the hook went on to ALLOW (exit 0, no output). It must be read as base 10 and judged normally.

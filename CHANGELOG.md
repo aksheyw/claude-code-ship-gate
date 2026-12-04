@@ -5,7 +5,30 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
-## [0.5.9] - 2026-12-04
+## [0.5.10] - 2026-12-04
+
+### Fixed
+- **One command that commits and then pushes can no longer carry an unchecked commit.** The push hook checks the
+  branch before the command runs. In `git commit -m x && git push origin main`, the new commit did not exist yet,
+  so a pass for the old commit let it through. Now a push to the protected branch is blocked when the same command
+  runs any other git command that can add or move commits: commit, merge, pull, rebase, reset, checkout, switch,
+  fetch, tag, an alias, and so on, anywhere in the command. Read-only ones (`status`, `log`, `diff`, `show`,
+  `add`, `branch` when it only lists, and a few more) are still fine.
+- **A block is cheap to get past when nothing changed.** The message says: run the other git command on its own,
+  then the same push on its own. If no new commit appeared, that push goes through on the same pass. If new commits
+  appeared, the push is blocked again and the next step is `/shipgate`.
+- **CI was red on every push since 2026-10-27.** One secret-scan test assumed git's default branch is `main`. On
+  GitHub's runners it is `master`, which broke the test's setup. The gate itself was correct.
+
+### Changed
+- **Every block now says what it saw, why, and the next step.** For example, "pass is for a different commit" now
+  names both commits and says whether new commits were added, an older commit is being pushed, or the branch was
+  rewritten. `/shipgate` follows the next step by itself: it re-sorts the changed files, runs the gates again and
+  pushes, at most twice. It stops and asks when the next step is the user's call, such as pushing somewhere other
+  than origin, a dry run, or deleting the protected branch.
+- **The 200 KB limit on a push command counts bytes, not characters.**
+
+
 
 ### Fixed
 - **A pass can no longer be used to push to a place other than origin.** The secret scan behind a pass checks only

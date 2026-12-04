@@ -437,7 +437,7 @@ if printf '%s' "$CMD" | grep -q 'write-marker' && printf '%s' "$CMD" | grep -q '
 # fix (run them as two separate commands — which /shipgate already does) instead of the generic reason.
 _gate_fail() {
   if [ "$COMPOUND" = "1" ]; then
-    deny "ship-gate: run 'write-marker' and 'git push' as SEPARATE Bash commands — do NOT combine them in one (e.g. NOT '… ship-gate.sh write-marker … && git push …'). This push-block hook checks the pass marker BEFORE your command runs, so a marker written in the SAME command has not taken effect yet, and the push is rejected. /shipgate already runs them as two separate steps."
+    deny "ship-gate: run 'write-marker' and 'git push' as SEPARATE Bash commands — do NOT combine them in one (e.g. NOT '… ship-gate.sh write-marker … && git push …'). This push-block hook checks the pass marker BEFORE your command runs, so a marker written in the SAME command has not taken effect yet, and the push is rejected. /shipgate already runs them as two separate steps. Next step: run /shipgate. It runs the gates, writes the marker and pushes, each as its own step."
   fi
   deny "$1"
 }
@@ -451,7 +451,7 @@ _gate_fail() {
 _MDIR=$(git -C "$REPO_ROOT" rev-parse --git-common-dir 2>/dev/null || echo "$REPO_ROOT/.git")
 case "$_MDIR" in /*) : ;; *) _MDIR="$REPO_ROOT/$_MDIR" ;; esac
 MARKER="$_MDIR/shipgate/last-pass.json"
-[ -f "$MARKER" ] || _gate_fail "No ship-gate pass. Run /shipgate before pushing to ${MAIN}."
+[ -f "$MARKER" ] || _gate_fail "No ship-gate pass. Nothing has checked what this push would send to ${MAIN}. Next step: run /shipgate. It runs the checks and pushes when they pass."
 
 # A marker jq cannot read (bad JSON, not an object, unreadable) must DENY. Under set -e a bare M_HEAD=$(jq …)
 # exits with jq's own code (5 on a parse error), and only exit 2 or a deny document blocks the push: fail-open.
@@ -459,7 +459,7 @@ M_HEAD=$(jq -r '.head // empty' "$MARKER" 2>/dev/null) || M_HEAD=""
 M_TS=$(jq -r '.ts // empty' "$MARKER" 2>/dev/null) || M_TS=""
 
 # Guard: empty HEAD in marker is corrupt
-[ -n "$M_HEAD" ] || _gate_fail "ship-gate marker is corrupt. Re-run /shipgate."
+[ -n "$M_HEAD" ] || _gate_fail "ship-gate marker is corrupt: the pass names no commit, so this push cannot be matched to a check. Next step: run /shipgate. It writes a fresh pass."
 
 # Commit-identity check: the marker records the SHA of the protected branch that /shipgate verified. Compare it
 # to the commit THIS push will actually LAND on the protected branch — NOT the session's checked-out HEAD
@@ -507,8 +507,8 @@ if [ -n "$_SRC_TOKENS" ]; then
   # count cap): any work over the command text must be O(n) with no per-token subprocess, or fail-closed
   # bounded. A too-long refspec source cannot resolve anyway (git rejects it), so failing closed loses nothing.
   _NTOK=$(printf '%s\n' "$_SRC_TOKENS" | grep -c . 2>/dev/null || echo 0)
-  [ "$_NTOK" -le 8 ] || _gate_fail "ship-gate: this push names too many refspecs to '${TARGET}' (${_NTOK}). Push one refspec at a time, then re-run /shipgate."
-  [ "${#_SRC_TOKENS}" -le 4096 ] || _gate_fail "ship-gate: refspec to '${TARGET}' is unreasonably long. Re-run /shipgate, or push one normal refspec at a time."
+  [ "$_NTOK" -le 8 ] || _gate_fail "ship-gate: this push names too many refspecs to '${TARGET}' (${_NTOK}), so the gate cannot tell which commit would land. Next step: push with: git push origin ${TARGET}"
+  [ "${#_SRC_TOKENS}" -le 4096 ] || _gate_fail "ship-gate: refspec to '${TARGET}' is unreasonably long, so the gate cannot tell which commit would land. Next step: push with: git push origin ${TARGET}"
   # Every matched refspec must resolve, and to the SAME commit — an exotic multi-refspec push landing two
   # different commits on one branch cannot be covered by a single-SHA marker, so it fails closed.
   _LANDING=""
@@ -518,12 +518,12 @@ if [ -n "$_SRC_TOKENS" ]; then
     _src="${_src#+}"                       # drop a leading force marker (+feature:main)
     # An EMPTY source is `git push origin :main` — a DELETION of the protected branch. A pass marker
     # attests to a verified COMMIT; it can never authorize deleting the branch. Always fail closed.
-    [ -n "$_src" ] || _gate_fail "ship-gate: refusing to delete the protected branch '${TARGET}' (empty refspec source). A ship-gate pass cannot authorize a branch deletion."
+    [ -n "$_src" ] || _gate_fail "ship-gate: refusing to delete the protected branch '${TARGET}' (empty refspec source). A ship-gate pass cannot authorize a branch deletion. Next step: none automatic. Deleting ${TARGET} is the owner's call: stop and ask the user."
     _sha=$(git -C "$REPO_ROOT" rev-parse --verify --quiet "${_src}^{commit}" 2>/dev/null || echo "")
-    [ -n "$_sha" ] || _gate_fail "ship-gate: unable to resolve '${_src}', the source of the push to ${TARGET}. Re-run /shipgate."
+    [ -n "$_sha" ] || _gate_fail "ship-gate: unable to resolve '${_src}', the source of the push to ${TARGET}. Git cannot find that name, so the gate cannot tell which commit would land. Next step: check the name, or push with: git push origin ${TARGET}"
     if [ -z "$_LANDING" ]; then _LANDING="$_sha"
     elif [ "$_LANDING" != "$_sha" ]; then
-      _gate_fail "ship-gate: this push sends more than one commit to '${TARGET}'. Push one refspec at a time, then re-run /shipgate."
+      _gate_fail "ship-gate: this push sends more than one commit to '${TARGET}', and a pass covers one. Next step: push with: git push origin ${TARGET}"
     fi
   done <<EOF
 $_SRC_TOKENS
@@ -532,26 +532,45 @@ EOF
 else
   PUSHED_SHA=$(git -C "$REPO_ROOT" rev-parse "$TARGET" 2>/dev/null || echo "")
 fi
-[ -n "$PUSHED_SHA" ] || _gate_fail "ship-gate: unable to resolve the commit being pushed to ${TARGET}. Re-run /shipgate."
+[ -n "$PUSHED_SHA" ] || _gate_fail "ship-gate: unable to resolve the commit being pushed to ${TARGET}. Next step: check that ${TARGET} exists in this repo (git branch --list ${TARGET}), then run /shipgate."
 
-[ "$M_HEAD" = "$PUSHED_SHA" ] || _gate_fail "ship-gate pass is for a different commit. Re-run /shipgate."
+# v0.5.10: say WHY the commits differ, so the next step is obvious. Every git call here is guarded and the result is
+# only text in the deny message: nothing below can turn a deny into an allow (a non-zero exit from this hook allows, #68).
+# BOUNDED on purpose: each walk reads at most 1000 commits, so a huge history cannot push the hook past its 15 s
+# timeout (a timeout ALLOWS the push). No merge-base: its walk has no limit (Codex + security review, 2026-12-04).
+_explain_moved(){
+  case "$M_HEAD" in *[!0-9a-f]*) return 0 ;; esac   # only a commit id reaches git: never an option or a range
+  # No grep -q, head or -m: an early close would SIGPIPE the walk and, under pipefail, drop the answer (agy round 2).
+  # No count: a position in the walk is not the number of new commits once merges are involved (Codex round 2).
+  if git -C "$REPO_ROOT" rev-list --max-count=1000 "$PUSHED_SHA" -- 2>/dev/null | grep -x -F "$M_HEAD" >/dev/null; then
+    printf '%s' "New commits were added after the pass and were never checked."; return 0
+  fi
+  if git -C "$REPO_ROOT" rev-list --max-count=1000 "$M_HEAD" -- 2>/dev/null | grep -x -F "$PUSHED_SHA" >/dev/null; then
+    printf '%s' "This push sends an older commit than the one checked."; return 0
+  fi
+  printf '%s' "The pushed commit does not build on the checked one: the branch was rewritten after the pass (a rebase, reset or amend), a different branch is being pushed, or more than 1000 commits were added."
+}
+if [ "$M_HEAD" != "$PUSHED_SHA" ]; then
+  _why=$(_explain_moved 2>/dev/null) || _why=""
+  _gate_fail "ship-gate pass is for a different commit. The pass checked ${M_HEAD:0:12}; this push sends ${PUSHED_SHA:0:12}. ${_why} Next step: run /shipgate. It checks what changed and pushes it all in one go."
+fi
 
 # Guard: M_TS must be a non-empty non-negative integer to avoid arithmetic crash
 # The whole value must be digits (a case pattern, not grep: grep accepts a value if ANY line is digits), at most
 # 12 of them (bash arithmetic wraps silently on huge values), read as base 10 (10#: "08" is invalid octal), and not
 # in the future. Each of those used to make the age test error out or go negative, and the hook allowed the push.
-case "$M_TS" in ''|*[!0-9]*) _gate_fail "ship-gate marker is corrupt. Re-run /shipgate." ;; esac
-[ "${#M_TS}" -le 12 ] || _gate_fail "ship-gate marker is corrupt. Re-run /shipgate."
+case "$M_TS" in ''|*[!0-9]*) _gate_fail "ship-gate marker is corrupt: its time is not a number. Next step: run /shipgate. It writes a fresh pass." ;; esac
+[ "${#M_TS}" -le 12 ] || _gate_fail "ship-gate marker is corrupt: its time is too long to be real. Next step: run /shipgate. It writes a fresh pass."
 
 NOW=$(date +%s)
 M_AGE=$((NOW - 10#$M_TS))
-[ "$M_AGE" -ge -60 ] || _gate_fail "ship-gate marker is corrupt (its time is in the future). Re-run /shipgate."
-[ "$M_AGE" -le "$TTL" ] || _gate_fail "ship-gate pass expired (>${TTL}s). Re-run /shipgate."
+[ "$M_AGE" -ge -60 ] || _gate_fail "ship-gate marker is corrupt (its time is in the future). Next step: run /shipgate. It writes a fresh pass."
+[ "$M_AGE" -le "$TTL" ] || _gate_fail "ship-gate pass expired (>${TTL}s). The pass is ${M_AGE}s old. A pass lasts ${TTL}s so a push never rides on an old check. Next step: run /shipgate again."
 
 # --- Validate marker.branch matches push target ---
 # Guarded like .head/.ts. Reachable only if the marker changes between reads (a concurrent write-marker truncates it).
 M_BRANCH=$(jq -r '.branch // empty' "$MARKER" 2>/dev/null) || M_BRANCH=""
-[ "$M_BRANCH" = "$TARGET" ] || _gate_fail "ship-gate pass is for branch '${M_BRANCH}', not '${TARGET}'. Re-run /shipgate."
+[ "$M_BRANCH" = "$TARGET" ] || _gate_fail "ship-gate pass is for branch '${M_BRANCH}', not '${TARGET}'. Next step: run /shipgate. It checks ${TARGET} and writes a pass for it."
 
 # --- v0.5.9 (Hole A): the push must go to ORIGIN ---
 # write-marker re-runs the secret scan on what ORIGIN does not have yet (secret-scan.sh: R=origin). A valid marker
@@ -618,11 +637,16 @@ END {
     add(c); if (c == ">" || c == "<") bareop = 1
   }
   emit_tok(); n++; tok[n] = ""; sep[n] = 1
-  st = 0; skip = 0; have = 0; cfg = 0; envc = 0
-  # st: 0 = at command position, 1 = after git (global options), 2 = after push, 3 = some other command
+  st = 0; skip = 0; have = 0; cfg = 0; envc = 0; pending = ""; bro = 1
+  # st: 0 = at command position, 1 = after git (global options), 2 = after push, 3 = some other command,
+  # 4 = after "git branch"
+  # v0.5.10: the hook reads the branch tip BEFORE the command runs, so any other git command in the same command could
+  # add or move commits the pass never covered. pending holds the first such command; END prints "M:<command>". Only a
+  # short list of subcommands that cannot move a ref is let through. Everything else counts, including aliases and
+  # unknown subcommands: a false block costs one extra step (run it alone, then the same push alone).
   for (i = 1; i <= n; i++) {
     t = tok[i]
-    if (sep[i]) { if (st == 2 && !have) print "N"; st = 0; skip = 0; have = 0; cfg = 0; envc = 0; continue }
+    if (sep[i]) { if (st == 2 && !have) print "N"; if (st == 4 && !bro && pending == "") pending = "branch"; st = 0; skip = 0; have = 0; cfg = 0; envc = 0; continue }
     # skip counts words still owed to an option value or a redirection target. A redirection met while an option
     # value is owed is not that value (--push-option 2>&1 ci.skip: ci.skip is the value).
     if (skip > 0 && t !~ /[<>]/) { skip--; continue }
@@ -647,7 +671,13 @@ END {
       else if (t == "-C" || t == "--git-dir" || t == "--work-tree" || t == "--namespace" || t == "--super-prefix") skip++
       else if (t ~ /^-/) { }
       else if (t == "push") { st = 2; have = 0; if (cfg) { print "D:(git -c or GIT_ env)"; have = 1 } }
-      else st = 0
+      else if (t == "branch") { st = 4; bro = 1 }
+      else if (t ~ /^(status|log|diff|show|add|rev-parse|ls-files|ls-remote|describe|blame|grep|shortlog|show-ref|for-each-ref|cat-file|rev-list|merge-base|count-objects|help|version|reflog|diff-tree|name-rev|check-ignore|rm|mv|restore|notes)$/) st = 3
+      else { if (pending == "") pending = t; st = 3 }
+    } else if (st == 4) {
+      # git branch moves nothing when it only lists or shows. Any other argument (-f, -m, -C, --forc, a new name, ...)
+      # counts as a possible move; the separator above records it.
+      if (t !~ /^(--show-current|--list|-l|-a|-r|-v|-vv|--all|--remotes|--verbose)$/) bro = 0
     } else if (st == 2) {
       if (have) continue
       if (t ~ /[<>]/) {                    # a redirection is never the destination: 2>/dev/null, origin>/dev/null
@@ -662,19 +692,37 @@ END {
       else { print "D:" t; have = 1 }
     }
   }
+  # ANYWHERE in the command, not only before a push: a loop, a $(...) or a later push can run it first (security review,
+  # 2026-12-04). fetch (a configured refspec can move main), tag (a pushed tag is a refspec source) and stash (stash
+  # branch moves HEAD) are deliberately NOT on the read-only list (Codex, agy, round 2).
+  if (pending != "") print "M:" pending
 }'
-_REMS=$(git -C "$REPO_ROOT" remote 2>/dev/null) || _gate_fail "ship-gate: could not read this repo's remotes, so where this push goes is unknown. Re-run /shipgate."
+_REMS=$(git -C "$REPO_ROOT" remote 2>/dev/null) || _gate_fail "ship-gate: could not read this repo's remotes, so where this push goes is unknown. Next step: check that this folder is a working git repo (git remote -v), then run /shipgate."
 _HAS_ORIGIN=0; case $'\n'"$_REMS"$'\n' in *$'\n'origin$'\n'*) _HAS_ORIGIN=1 ;; esac
-if [ "$_HAS_ORIGIN" = 1 ] || [ -z "$_REMS" ]; then
-  # Over 200 KB the one-pass reader slows down (measured 1 s at 250 KB, 16 s at 1 MB; the hook times out at 15 s,
-  # and a timed-out hook ALLOWS the push). A real push command is short, so a huge one is denied outright.
-  [ "${#CMD}" -le 200000 ] || _gate_fail "ship-gate: this command is too long to check where the push goes. Run: git push origin ${TARGET} as its own command."
-  _DESTS=$(printf '%s' "$CMD" | awk "$_DEST_AWK" 2>/dev/null) || _DESTS=""
-  [ -n "$_DESTS" ] || _gate_fail "ship-gate: could not tell where this push goes. Push with: git push origin ${TARGET}"
-  # A for loop over the lines, not a here-document: a here-document needs a temp file, and where none can be
-  # written the loop would read nothing and fall through to exit 0 (Codex, 2026-12-04).
-  set -f; _OIFS=$IFS; IFS='
+# Over 200 KB the one-pass reader slows down (measured 1 s at 250 KB, 16 s at 1 MB; the hook times out at 15 s,
+# and a timed-out hook ALLOWS the push). A real push command is short, so a huge one is denied outright.
+# v0.5.10: the reader now runs for EVERY repo, because the branch-move check below applies to every repo.
+# Count BYTES, not characters: in a UTF-8 locale ${#CMD} counts characters, and 200,000 of them can be 800 KB (Codex, 2026-12-04).
+# A local LC_ALL=C makes bash count bytes, with no extra process that could stall (Codex round 2).
+_byte_len(){ local LC_ALL=C; printf '%s' "${#CMD}"; }
+_CMD_BYTES=$(_byte_len 2>/dev/null) || _CMD_BYTES=""
+case "$_CMD_BYTES" in ''|*[!0-9]*) _CMD_BYTES=999999999 ;; esac
+[ "$_CMD_BYTES" -le 200000 ] || _gate_fail "ship-gate: this command is too long to check where the push goes. Next step: run the push as its own short command. If it was meant for origin, that is: git push origin ${TARGET}"
+_DESTS=$(printf '%s' "$CMD" | awk "$_DEST_AWK" 2>/dev/null) || _DESTS=""
+[ -n "$_DESTS" ] || _gate_fail "ship-gate: could not tell where this push goes. Next step: if this push was meant for origin, push with: git push origin ${TARGET}. Otherwise stop and ask the user."
+# A for loop over the lines, not a here-document: a here-document needs a temp file, and where none can be
+# written the loop would read nothing and fall through to exit 0 (Codex, 2026-12-04).
+set -f; _OIFS=$IFS; IFS='
 '
+# v0.5.10 (Codex #2): a git command that moves a branch, run BEFORE the push in this same command. The pass matched
+# the tip as it is NOW, before the command runs; the commit, merge or pull would then add commits nobody checked.
+for _d in $_DESTS; do
+  case "$_d" in
+    M:*) _mv=${_d#M:}
+         _gate_fail "ship-gate: this command runs 'git ${_mv}' in the same command as a push to ${TARGET}. The gate checks ${TARGET} before the command runs (the pass covers commit ${M_HEAD:0:12}), so it cannot see what 'git ${_mv}' changes. Next step: run the 'git ${_mv}' part on its own, then run the same push on its own, unchanged. If nothing new was committed, the push goes through on the current pass. If new commits were added, the push is blocked again and the next step is /shipgate, which checks them and pushes everything together." ;;
+  esac
+done
+if [ "$_HAS_ORIGIN" = 1 ] || [ -z "$_REMS" ]; then
   for _d in $_DESTS; do
     [ -n "$_d" ] || continue
     # Every line is "N" (no destination named) or "D:<word>"; a word in the command can never look like "N".
@@ -688,11 +736,11 @@ if [ "$_HAS_ORIGIN" = 1 ] || [ -z "$_REMS" ]; then
       fi
     fi
     if [ "$_HAS_ORIGIN" = 1 ]; then
-      _gate_fail "ship-gate: this push goes to '${_d}', not origin. The secret scan behind this pass only checked what origin does not have yet, so it cannot cover another destination. Push with: git push origin ${TARGET}"
+      _gate_fail "ship-gate: this push goes to '${_d}', not origin. The secret scan behind this pass only checked what origin does not have yet, so it cannot cover another destination. Next step: if this push was meant for origin, push with: git push origin ${TARGET}. Pushing ${TARGET} anywhere else is the user's call: stop and ask."
     fi
-    _gate_fail "ship-gate: this repo has no remotes, so the secret scan read no commits and a push to '${_d}' would send commits nobody scanned. Add the remote as origin, then re-run /shipgate."
+    _gate_fail "ship-gate: this repo has no remotes, so the secret scan read no commits and a push to '${_d}' would send commits nobody scanned. Next step: add the remote as origin (git remote add origin <url>), then run /shipgate."
   done
-  IFS=$_OIFS; set +f
 fi
+IFS=$_OIFS; set +f
 
 exit 0
