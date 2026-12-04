@@ -125,7 +125,9 @@ sg_push_base(){ local dir="$1" base p oldest parent
   git -C "$dir" rev-parse --verify --quiet HEAD >/dev/null 2>&1 || { echo ""; return 0; }
   [ -n "$(git -C "$dir" remote 2>/dev/null || true)" ] || { echo ""; return 0; }
   p=$(sg_protected_branches "$dir" | head -1); [ -n "$p" ] || { echo ""; return 0; }
-  oldest=$(git -C "$dir" rev-list HEAD --not "--remotes=*/$p" 2>/dev/null | tail -1) || oldest=""
+  # --topo-order: the last commit listed has no unpushed parent. Date order picked a later one when commits share a
+  # second, so the base was itself unpushed and its changes fell out of the manifest (found 2026-12-04, v0.5.11).
+  oldest=$(git -C "$dir" rev-list --topo-order HEAD --not "--remotes=*/$p" 2>/dev/null | tail -1) || oldest=""
   [ -n "$oldest" ] || { echo ""; return 0; }
   parent=$(git -C "$dir" rev-parse --verify --quiet "${oldest}^" 2>/dev/null) || parent=""
   if [ -n "$parent" ]; then printf '%s\n' "$parent"

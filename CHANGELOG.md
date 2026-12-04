@@ -5,6 +5,29 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.5.11] - 2026-12-04
+
+### Added
+- **The review helpers must actually run before a push is blessed.** Measured on real ships, `/shipgate` called its
+  code-review helper in 2 of 7 runs and its security helper in 0 of 7, and reviewed the diff itself instead. Now each
+  helper (`ship-review`, `ship-security`) records a review receipt when it finishes: what the reviewer looked at,
+  its verdict and the time. `write-marker` refuses to bless a push (exit 4) unless every enabled review gate has a
+  receipt that says Approve or Warning, is under a day old, and matches the files the push sends. `/shipgate` then
+  runs the named helper and tries again, at most twice. With this, both helpers ran in 12 of 12 practice ships.
+- A Block verdict clears any earlier receipt for that gate, so an old approval cannot bless code a reviewer blocked.
+- Changes to `.md` files after the review, a docs-only push and a push that sends nothing new need no receipt.
+  `/shipgate off` skips the check, as it skips the secret scan. This is not a defence against forgery: the agent
+  can record a receipt itself. It makes skipping the review a visible, deliberate act.
+
+### Fixed
+- **The list of files to review could miss a commit.** It started from "the oldest commit not yet pushed", picked by
+  date. Commits made in the same second could pick the wrong one, so its parent's changes fell out of the list. It
+  now uses git's parent-before-child order.
+- On a feature branch, the review list compares against the local protected branch. A commit on local `main` that
+  is not on origin yet was never reviewed. The receipt now records what the review compared against, and
+  `write-marker` refuses when the push sends a file outside it. The message says to run the helper again from the
+  protected branch, which covers it.
+
 ## [0.5.10] - 2026-12-04
 
 ### Fixed

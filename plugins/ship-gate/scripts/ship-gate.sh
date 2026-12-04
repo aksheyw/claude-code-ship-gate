@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-. "$HERE/lib/config.sh"; . "$HERE/lib/detect.sh"; . "$HERE/lib/marker.sh"; . "$HERE/lib/log.sh"
+. "$HERE/lib/config.sh"; . "$HERE/lib/detect.sh"; . "$HERE/lib/marker.sh"; . "$HERE/lib/log.sh"; . "$HERE/lib/receipt.sh"
 cmd="${1:-help}"; dir="${2:-$PWD}"
 # sg_guard_json: fail CLOSED on invalid-JSON config (used by every entry point — you cannot reason about a
 # config jq can't parse). sg_guard_config: ALSO enforce structural shape — the runtime enforcement of the
@@ -97,7 +97,14 @@ case "$cmd" in
         exit "$rc"
       fi
     fi
-    sg_marker_write "$wr" "$(sg_protected_branches "$wr" | head -1)" "${3:-false}" ;;   # the ROOT's branch, as the scan used
+    # v0.5.11 (N2): every enabled judgment gate must have a receipt from its helper skill for what this push ships.
+    # Skipped when /shipgate is off, like the secret scan above. Exit 4 = a receipt is missing or does not match.
+    _pb=$(sg_protected_branches "$wr" | head -1)
+    if ! { s=$(sg_disabled_sentinel "$dir"); [ -n "$s" ] && [ -f "$s" ]; }; then
+      sg_receipts_check "$wr" "$_pb" || exit 4
+    fi
+    sg_marker_write "$wr" "$_pb" "${3:-false}" ;;   # the ROOT's branch, as the scan used
+  review-receipt) sg_receipt_write "$dir" "${3:-}" "${4:-}" ;;
   protected-branch) sg_protected_branches "$dir" | head -1 ;;
   # The deterministic file-coverage manifest for the shipped change (one path per line). /shipgate requires the
   # codeReview gate to account for every path here before it may go green, so a judgment gate can no longer
@@ -182,7 +189,7 @@ EOF
   # `help` is a legitimate request and exits 0; any UNRECOGNISED operation exits 2. A typo'd subcommand
   # used to print usage and exit 0, so a CI step or wrapper running `ship-gate.sh rum` and trusting the
   # status read a clean pass while no gate had run (Codex review 2026-07-23).
-  help) echo "usage: ship-gate.sh {detect|run|doctor|changed-files|write-marker|protected-branch|disable|enable|status} [dir]" ;;
-  *) echo "usage: ship-gate.sh {detect|run|doctor|changed-files|write-marker|protected-branch|disable|enable|status} [dir]" >&2
+  help) echo "usage: ship-gate.sh {detect|run|doctor|changed-files|write-marker|review-receipt|protected-branch|disable|enable|status} [dir]" ;;
+  *) echo "usage: ship-gate.sh {detect|run|doctor|changed-files|write-marker|review-receipt|protected-branch|disable|enable|status} [dir]" >&2
      echo "shipgate: unknown operation '$cmd'" >&2; exit 2 ;;
 esac

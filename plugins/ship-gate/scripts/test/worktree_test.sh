@@ -7,6 +7,7 @@
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"; . "$DIR/assert.sh"; . "$DIR/../lib/config.sh"; . "$DIR/../lib/marker.sh"
 CP="$DIR/../check-push.sh"; SG="$DIR/../ship-gate.sh"
+rcpt(){ ( cd "$1" && bash "$SG" review-receipt . codeReview Approve && bash "$SG" review-receipt . security Approve ) >/dev/null 2>&1 || true; }   # v0.5.11: write-marker needs review receipts (receipt_test.sh)
 GCFG_NONE="$(mktemp -u)"
 R=$(mktemp -d); ( cd "$R" && git init -q && git config user.email t@t && git config user.name t \
   && printf '{"mainBranch":"main"}' > .shipgate.json && git add .shipgate.json && git commit -q -m init \
@@ -14,7 +15,7 @@ R=$(mktemp -d); ( cd "$R" && git init -q && git config user.email t@t && git con
 WT=$(mktemp -u); git -C "$R" worktree add -q "$WT" main   # linked worktree checks out the protected branch "main"
 test "$([ -f "$WT/.git" ] && echo file)" = file || { echo "PRECONDITION FAILED: $WT/.git is not a file"; exit 1; }
 # runner writes a marker for the worktree HEAD (this is what /shipgate does on green)
-bash "$SG" write-marker "$WT" >/dev/null 2>&1
+rcpt "$WT"; bash "$SG" write-marker "$WT" >/dev/null 2>&1
 # push the protected branch from inside the worktree => must be ALLOWED (marker resolves via git-dir)
 out=$( cd "$WT" && printf '{"tool_input":{"command":"git push origin main"}}' | SHIPGATE_GLOBAL_CONFIG="$GCFG_NONE" bash "$CP" )
 assert_eq "$out" "" "B4: worktree push to protected 'main' WITH fresh marker => allow (marker via git-dir, not \$REPO/.git)"

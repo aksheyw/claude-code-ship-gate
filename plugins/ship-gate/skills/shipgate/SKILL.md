@@ -100,6 +100,12 @@ reports WITHOUT pushing.
    `.shipgate.json` is SKIPPED (report `[SKIP] <gate> (disabled in config)`), same as the deterministic
    gates. For the rest, run each only when the scenario matrix says it applies; resolve every one
    upgrade → bundled default → manual (warn once on a missing optional upgrade, then fall back):
+   **Receipts (v0.5.11):** call the helper skill with the Skill tool, every time. Reviewing the diff yourself is
+   not this gate. The bundled helpers (`ship-review`, `ship-security`) record a receipt when they finish, and
+   write-marker in step 9 refuses to bless a push without a receipt for each enabled gate that matches what the
+   push sends. Only when a configured `upgrade` skill ran instead of the bundled helper, record its verdict after
+   it returns: `bash "${CLAUDE_PLUGIN_ROOT}/scripts/ship-gate.sh" review-receipt . <codeReview|security> <Approve|Warning|Block>`
+   (a Block clears any earlier receipt for that gate).
    - **codeReview** (any non-docs code file changed): if `gates.codeReview.upgrade` is set and that
      skill/agent is installed, use it; else invoke the bundled `ship-gate:ship-review` skill (it runs
      `/code-review` plus the distilled checklist); if even `/code-review` is unavailable, fall back to
@@ -200,7 +206,7 @@ reports WITHOUT pushing.
      never leave a conflicted or partial state, never `--force`.** HEAD is now the merge commit.
    - **Write the marker now** (every REQUIRED gate passed: the only way we reach here):
      `bash "${CLAUDE_PLUGIN_ROOT}/scripts/ship-gate.sh" write-marker . <hotfix-bool>` (`true` under `--hotfix`, else
-     `false`). It first re-runs the secret scan on the exact commits the push will send; if that exits non-zero, **STOP, report it, and do not push** (no marker is written). It then records the **resolved protected branch + that branch's tip commit** (the commit a
+     `false`). It first re-runs the secret scan on the exact commits the push will send; if that exits non-zero, **STOP, report it, and do not push** (no marker is written). Exit 4 means a review receipt is missing or the code changed after the review: run the helper skill it names (Skill tool) on the current change, then run write-marker again, at most twice. Never record a receipt by hand for a review that did not run. It then records the **resolved protected branch + that branch's tip commit** (the commit a
      `git push origin <protected>` will land: NOT the checked-out HEAD), in the repo's **shared (common)
      git-dir**, so the push-block hook honors it from any linked worktree. On `<protected>` directly its tip
      is HEAD; after a feature-branch merge its tip is the merge commit: either way the marker matches the

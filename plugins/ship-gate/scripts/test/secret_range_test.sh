@@ -30,7 +30,8 @@ commit_file(){ printf '%s\n' "$2" > "$W/$1"; git -C "$W" add "$1"; git -C "$W" c
 # scan [args...] -> RC and OUT from the scanner run inside $W. Exit code captured as a statement.
 scan(){ RC=0; OUT=$( cd "$W" && bash "$SCAN" "$@" 2>&1 ) || RC=$?; }
 marker(){ echo "$W/.git/shipgate/last-pass.json"; }
-wm(){ RC=0; OUT=$( bash "$SG" write-marker "$W" 2>&1 ) || RC=$?; }
+rcpt(){ ( cd "$1" && bash "$SG" review-receipt . codeReview Approve && bash "$SG" review-receipt . security Approve ) >/dev/null 2>&1 || true; }   # v0.5.11: write-marker needs review receipts (receipt_test.sh)
+wm(){ rcpt "$W"; RC=0; OUT=$( bash "$SG" write-marker "$W" 2>&1 ) || RC=$?; }
 
 # T1: key committed, unpushed, on the protected branch (bug: only the worktree diff was scanned).
 mk main; commit_file k.txt "k=\"$KEY\""; scan
@@ -260,7 +261,7 @@ assert_eq "$RC" "2" "T28: --stdin given an unreadable input => rc 2, never clean
 # and a revert of the enablement fix passed every assert.)
 mk main; git -C "$W" checkout -q -b release; printf '{"mainBranch":"release","gates":{"secretScan":{"enabled":false}}}\n' > "$W/.shipgate.json"
 mkdir -p "$W/src"; echo s > "$W/src/s.txt"; commit_file k.txt "k=\"$KEY\""
-RC=0; OUT=$( cd "$W/src" && bash "$SG" write-marker . 2>&1 ) || RC=$?
+rcpt "$W"; RC=0; OUT=$( cd "$W/src" && bash "$SG" write-marker . 2>&1 ) || RC=$?
 assert_eq "$RC" "0" "T29: write-marker from src/ honours secretScan.enabled:false at the root"
 assert_eq "$(absent_or_present)" "present" "T29: marker written"
 assert_eq "$(jq -r .branch "$(marker)" 2>/dev/null)" "release" "T29: the marker names the ROOT config's branch (release), not a fallback"

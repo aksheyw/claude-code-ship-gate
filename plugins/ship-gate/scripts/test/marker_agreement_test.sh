@@ -9,6 +9,7 @@
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"; . "$DIR/assert.sh"; . "$DIR/../lib/config.sh"; . "$DIR/../lib/marker.sh"
 CP="$DIR/../check-push.sh"; SG="$DIR/../ship-gate.sh"
+rcpt(){ ( cd "$1" && bash "$SG" review-receipt . codeReview Approve && bash "$SG" review-receipt . security Approve ) >/dev/null 2>&1 || true; }   # v0.5.11: write-marker needs review receipts (receipt_test.sh)
 GCFG_NONE="$(mktemp -u)"   # hermetic: nonexistent path => "no global config"
 
 # Hook decision for "git push origin <b>" run inside <cwd>. Allowed push => exit 0, empty output;
@@ -31,7 +32,7 @@ build(){
 
 # 1. THE BUG (now fixed): /shipgate from the worktree writes the marker and pushes main => ALLOW.
 build
-bash "$SG" write-marker "$WT" >/dev/null 2>&1
+rcpt "$WT"; bash "$SG" write-marker "$WT" >/dev/null 2>&1
 assert_eq "$(push_out "$WT" main)" "" \
   "worktree-on-feature: push protected 'main' after /shipgate --no-ff merge + marker => ALLOW"
 
@@ -43,7 +44,7 @@ assert_contains "$(push_out "$WT" main)" "deny" \
 # 3. CONTROL — stale marker: main advances after the marker is written => deny (commit-identity has teeth;
 #    the gate validates the COMMIT being pushed, not merely "a marker exists / branch matches").
 build
-bash "$SG" write-marker "$WT" >/dev/null 2>&1
+rcpt "$WT"; bash "$SG" write-marker "$WT" >/dev/null 2>&1
 git -C "$R" commit -q --allow-empty -m "another commit on main after /shipgate"
 assert_contains "$(push_out "$WT" main)" "deny" \
   "worktree-on-feature: marker then main advances => deny (gate checks the pushed commit, not the branch)"
@@ -63,14 +64,14 @@ assert_eq "$_loc" "shared" "worktree marker resolves to the SHARED common-dir, n
 #    (anchored common-dir resolution is correct from a subdir, mirroring the disable sentinel).
 build
 mkdir -p "$R/nested/deep"
-bash "$SG" write-marker "$R/nested/deep" >/dev/null 2>&1
+rcpt "$R/nested/deep"; bash "$SG" write-marker "$R/nested/deep" >/dev/null 2>&1
 assert_eq "$(push_out "$WT" main)" "" \
   "marker written from a primary SUBDIR is honored by the worktree's push of 'main' => ALLOW"
 
 # 6. PRIMARY writes, WORKTREE reads (the proposal's Fix-B scenario) — a marker written from the primary
 #    checkout (on main) is visible to the hook firing in a linked worktree.
 build
-bash "$SG" write-marker "$R" >/dev/null 2>&1
+rcpt "$R"; bash "$SG" write-marker "$R" >/dev/null 2>&1
 assert_eq "$(push_out "$WT" main)" "" \
   "marker written from the PRIMARY checkout is visible to the worktree's hook => ALLOW"
 
