@@ -68,9 +68,12 @@ reports WITHOUT pushing.
 1. **Parse flags** from `$ARGUMENTS`: `--hotfix`, `--dry-run`, `--audit`, `--deep`.
 
 2. **Classify changed files** using `references/scenario-matrix.md` and the project's `scoping` globs
-   (docs / ui / logic / security-sensitive / config-infra / test-affecting). If the change is
-   **docs-only** (every changed path matches `**/*.md`), skip ALL judgment gates: only the
-   deterministic gates and secretScan run, then proceed to the summary. An explicitly requested
+   (docs / ui / logic / security-sensitive / config-infra / test-affecting). Ask the runner whether the change is
+   docs-only: `bash "${CLAUDE_PLUGIN_ROOT}/scripts/ship-gate.sh" docs-only .` (exit 0 and `docs-only: yes` = docs-only).
+   Do not judge it from the file names yourself: an **instruction file** (`CLAUDE.md`, `AGENTS.md`, a skill, an
+   agent or rule file; the list is `scoping.instructions`) ends in `.md` but changes how an AI agent behaves, so
+   it counts as code and the runner says `no` and names it. If the change is **docs-only**, skip ALL judgment
+   gates: only the deterministic gates and secretScan run, then proceed to the summary. An explicitly requested
    heavy gate (`--audit` / `--deep`) still runs: a typed flag overrides the docs-only shortcut.
 
 3. **Deterministic gates.** Run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/ship-gate.sh" run`. It prints a per-gate
@@ -119,7 +122,8 @@ reports WITHOUT pushing.
      as `N/M files` in the summary. If any path is unaccounted for, the gate is **INCOMPLETE, not passed**:
      say which files were missed, review those specifically, and only then accept the verdict. Never
      accept "looks good overall" over a subset of a large changeset: that is the failure this exists to
-     stop. (A docs-only change skips judgment gates entirely per step 2, so this does not apply there.)
+     stop. (A docs-only change skips judgment gates entirely per step 2, so this does not apply there.) An
+     instruction file named by `docs-only` is code for this purpose: review it, never classify it as needing none.
    - **security** (any code/config/dependency file changed; use the **deeper** checklist when a
      `scoping.security` path is touched): if `gates.security.upgrade` is installed, use it; else invoke
      the bundled `ship-gate:ship-security` skill (self-contained checklist; opportunistically also run

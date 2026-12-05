@@ -121,8 +121,16 @@ test-affecting) using your `scoping` globs, and gates fire by bucket:
 | audit / deep | opt-in via `--audit` / `--deep`; suggested past size/risk thresholds |
 | regression | advisory strategy pointer (guidance, not an executable check), only when `regression.enabled` **and** the change is test-affecting |
 
-**Docs-only push** (every changed path matches `**/*.md`): deterministic gates + secretScan run; all
-judgment gates skip. **`--hotfix`** skips uat/regression/audit/deep but keeps tests, codeReview,
+**Docs-only push** (every changed path matches `**/*.md`, and none is an instruction file): deterministic
+gates + secretScan run; all judgment gates skip. An **instruction file** is a `.md` file that tells an AI agent
+how to behave, so it counts as code: `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, skills (`SKILL.md` and the files
+beside it), `.claude/agents`, `.claude/commands`, `.claude/rules`, plugin `agents/`, `commands/` and `skills/`
+(at the repo root or in any `plugins/<name>/` folder), and the Copilot and Cursor rule files. Set your own list in
+`scoping.instructions` (git glob pathspecs, `**` spans folders; no `{a,b}` braces and no `:(...)` pathspec
+magic); it replaces the built-in one. A plugin whose manifest points its agents or commands somewhere else needs
+that path added. A malformed list stops the runner, and the receipt
+check then treats every `.md` file as code. `ship-gate.sh docs-only` answers yes or no for the current change. Names match ignoring case. Not detected: a
+plain `.md` file that an instruction file pulls in with `@import`; add such a file to your list. **`--hotfix`** skips uat/regression/audit/deep but keeps tests, codeReview,
 secretScan, and security. Full matrix:
 [`scenario-matrix.md`](../plugins/ship-gate/skills/shipgate/references/scenario-matrix.md).
 

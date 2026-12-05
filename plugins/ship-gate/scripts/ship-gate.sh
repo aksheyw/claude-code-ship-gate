@@ -2,7 +2,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/lib/config.sh"; . "$HERE/lib/detect.sh"; . "$HERE/lib/marker.sh"; . "$HERE/lib/log.sh"; . "$HERE/lib/receipt.sh"
-. "$HERE/lib/ci.sh"
+. "$HERE/lib/ci.sh"; . "$HERE/lib/instructions.sh"
 cmd="${1:-help}"; dir="${2:-$PWD}"
 # sg_guard_json: fail CLOSED on invalid-JSON config (used by every entry point — you cannot reason about a
 # config jq can't parse). sg_guard_config: ALSO enforce structural shape — the runtime enforcement of the
@@ -114,6 +114,8 @@ case "$cmd" in
   # codeReview gate to account for every path here before it may go green, so a judgment gate can no longer
   # silently review a subset of a large changeset and still report a pass. Reports scope; never gates.
   changed-files) sg_guard_json; sg_changed_files "$dir" ;;
+  # v0.5.13: is this change docs-only? Exit 0 = yes; 1 = no (instruction files are named); 2 = not a git repo.
+  docs-only) sg_guard_json; sg_docs_only "$dir" ;;
   # disable|enable|status: the per-repo /shipgate off|on sentinel. Resolved via sg_disabled_sentinel so the
   # path matches the hook's (anchored to the repo root; correct from a subdir and in a linked worktree).
   disable) s=$(sg_disabled_sentinel "$dir"); [ -n "$s" ] || { sg_log fail "not a git repo — cannot disable" >&2; exit 2; }
@@ -193,7 +195,7 @@ EOF
   # `help` is a legitimate request and exits 0; any UNRECOGNISED operation exits 2. A typo'd subcommand
   # used to print usage and exit 0, so a CI step or wrapper running `ship-gate.sh rum` and trusting the
   # status read a clean pass while no gate had run (Codex review 2026-07-23).
-  help) echo "usage: ship-gate.sh {detect|run|doctor|changed-files|write-marker|review-receipt|ci-wait|protected-branch|disable|enable|status} [dir]" ;;
-  *) echo "usage: ship-gate.sh {detect|run|doctor|changed-files|write-marker|review-receipt|ci-wait|protected-branch|disable|enable|status} [dir]" >&2
+  help) echo "usage: ship-gate.sh {detect|run|doctor|changed-files|docs-only|write-marker|review-receipt|ci-wait|protected-branch|disable|enable|status} [dir]" ;;
+  *) echo "usage: ship-gate.sh {detect|run|doctor|changed-files|docs-only|write-marker|review-receipt|ci-wait|protected-branch|disable|enable|status} [dir]" >&2
      echo "shipgate: unknown operation '$cmd'" >&2; exit 2 ;;
 esac

@@ -12,7 +12,11 @@ sg_defaults(){ cat <<'JSON'
   "heavyGates": { "audit": {"skill":"deep-review","upgrade":"audit","suggestWhen":{"filesChanged":15,"areasChanged":3,"riskyPaths":true}},
     "deep": {"skill":"deep-review","upgrade":"deep-review","suggestWhen":{"diffLines":400,"riskyPaths":true,"release":true}} },
   "regression": {"enabled":false,"skill":"ai-regression-testing","runWhen":"test-affecting"},
-  "scoping": { "docs":["**/*.md","docs/**"], "ui":["src/components/**","src/pages/**","**/*.{tsx,jsx,vue,svelte}"],
+  "scoping": { "docs":["**/*.md","docs/**"],
+    "instructions":["**/CLAUDE.md","**/CLAUDE.local.md","**/AGENTS.md","**/GEMINI.md","**/SKILL.md",
+      "**/.claude/agents/**","**/.claude/commands/**","**/.claude/skills/**","**/.claude/rules/**","**/.claude/output-styles/**",
+      "agents/**/*.md","commands/**/*.md","skills/**/*.md","**/plugins/*/agents/**","**/plugins/*/commands/**","**/plugins/*/skills/**",
+      "**/.github/copilot-instructions.md","**/.cursor/rules/**"], "ui":["src/components/**","src/pages/**","**/*.{tsx,jsx,vue,svelte}"],
     "security":["**/auth/**","**/*payment*","**/*.rules","**/migrations/**","**/.env*","api/**","package.json","requirements*.txt","go.mod","Cargo.toml","pubspec.yaml"] },
   "deploy": {"autoDetect":true,"warnOnPush":true},
   "hotfix": {"skipGates":["uat","regression","audit","deep"]},
@@ -41,9 +45,14 @@ sg_merged_config(){ local dir="$1" cfg="$1/.shipgate.json"
 # is vacuously true over `[]`, so `"tests":{"enabled":true,"command":[]}` used to VALIDATE, then the runner
 # warned "empty suite list" and returned success — an ENABLED deterministic gate exiting 0 having run
 # nothing (found by an independent Codex review 2026-07-23). Returns non-zero => sg_guard_config exits 2.
+SG_INSTR_OK='(type == "array") and (length > 0) and all(.[]; (type == "string") and ((gsub("\\s";"") | length) > 0) and (test("[{}]") | not) and (test("^\\s*:") | not) and (test("\n") | not))'
+# v0.5.13: scoping.instructions must be a non-empty array of non-blank git glob pathspecs without braces, pathspec
+# magic (a leading ':') or newlines: git rejects bad magic, which would leave every ship refused with no way forward
+# (SG_INSTR_OK, lib/instructions.sh). A malformed list would otherwise make every instruction file read as plain docs.
 sg_config_structure_ok(){ local dir="$1" m
   m=$(sg_merged_config "$dir") || return 1
   printf '%s' "$m" | jq -e '
+    ((.scoping | type) == "object") and (.scoping.instructions | '"$SG_INSTR_OK"') and
     (.gates | type == "object") and (.gates | to_entries | all(
       (.value | type == "object")
       and ((.value.enabled | type) == "boolean")

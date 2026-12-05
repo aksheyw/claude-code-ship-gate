@@ -3,8 +3,9 @@
 # 2026-12-04 the agent called its own review helpers in 2 of 7 runs (security: 0 of 7) and reviewed "by hand" instead.
 # Each helper skill now records a receipt when it finishes; write-marker refuses to bless a push without one.
 # A receipt is keyed to the CONTENT reviewed (a git tree of the working copy, untracked files included), not to a
-# commit, because /shipgate reviews before it commits. It still matches if only .md files changed afterwards: the
-# docs-only rule (SKILL.md step 2) already skips the judgment gates for those.
+# commit, because /shipgate reviews before it commits. It still matches if only plain .md files changed afterwards:
+# the docs-only rule (SKILL.md step 2) already skips the judgment gates for those. v0.5.13: an instruction file
+# (scoping.instructions: CLAUDE.md, AGENTS.md, skills, agent and rule files) is not plain docs and voids the receipt.
 # Not a defence against forgery: the agent can run review-receipt itself. It makes skipping the helpers a visible,
 # deliberate act instead of a silent default.
 
@@ -70,15 +71,17 @@ sg_receipt_write(){ local dir="$1" gate="$2" verdict="$3" root tree itree rbase 
     || { echo "ship-gate: review-receipt: could not write $f" >&2; return 2; }
   echo "ship-gate: $gate receipt recorded ($verdict)"; }
 
-# sg_paths <a> <b>: the non-.md paths whose content differs between two trees, sorted. Rename detection and the
-# user's submodule-ignore setting are both off, so a rename to .md or a submodule update cannot hide. Exit 1 = unreadable.
-sg_paths(){ local out
+# sg_paths <a> <b>: the paths whose content differs between two trees, sorted, minus plain .md files (an instruction
+# file stays in). Rename detection and the user's submodule-ignore setting are both off, so a rename to .md or a
+# submodule update cannot hide. Exit 1 = unreadable.
+sg_paths(){ local out ins
   out=$(git -C "$SG_ROOT" -c core.quotePath=false diff --no-renames --ignore-submodules=none --name-only "$1" "$2" 2>/dev/null) || return 1
-  printf '%s\n' "$out" | awk 'NF && !/\.md$/' | LC_ALL=C sort -u; }
+  ins=$(sg_instr_diff "$SG_ROOT" "$1" "$2") || return 1
+  { printf '%s\n' "$out" | awk 'NF && !/\.md$/'; printf '%s\n' "$ins" | awk 'NF'; } | LC_ALL=C sort -u; }
 
 # sg_receipts_check <root> <branch>: 0 = every enabled judgment gate has a receipt matching what <branch> would ship.
 # Prints the reason and the next step on stderr otherwise. Any read failure fails closed.
-sg_receipts_check(){ local root="$1" branch="$2" tip ttree gate off base cb ss fu="" pu="" f v t it rb ts now age diffs d2 extra pushed helper up miss=""
+sg_receipts_check(){ local root="$1" branch="$2" ins tip ttree gate off base cb ss fu="" pu="" f v t it rb ts now age diffs d2 extra pushed helper up miss=""
   SG_ROOT="$root"
   tip=$(git -C "$root" rev-parse --verify --quiet "$branch^{commit}" 2>/dev/null) || tip=""
   [ -n "$tip" ] || { echo "ship-gate: marker NOT written: cannot resolve '$branch' to check the review receipts." >&2; return 1; }
@@ -106,9 +109,9 @@ sg_receipts_check(){ local root="$1" branch="$2" tip ttree gate off base cb ss f
   if [ "$pushed" = "(unreadable)" ]; then
     printf 'ship-gate: marker NOT written: could not read which files this push sends, so the review receipts cannot be checked.\nNext step: check that git works in this repo (git status), then run write-marker again.\n' >&2; return 1
   fi
-  # Nothing to send (the tip's content equals origin's), or a docs-only push (every file it sends is .md): the
-  # judgment gates do not apply (SKILL.md step 2). Only when origin's copy is known.
-  if [ -n "$base" ] && { [ -z "$pushed" ] || printf '%s\n' "$pushed" | sg_only_md; }; then return 0; fi
+  # Nothing to send (the tip's content equals origin's), or a docs-only push (every file it sends is .md and none is an
+  # instruction file): the judgment gates do not apply (SKILL.md step 2). Only when origin's copy is known.
+  if [ -n "$base" ] && { [ -z "$pushed" ] || { printf '%s\n' "$pushed" | sg_only_md && ins=$(sg_instr_diff "$root" "$base" "$tip") && [ -z "$ins" ]; }; }; then return 0; fi
   # What the coverage check compares the review base against: origin's fresh copy; else, when the scan read origin and
   # origin lacks <branch>, the empty tree (everything ships); else (scan off, or origin pushes to another url) the
   # user's refs/remotes/origin/<branch> as a best effort, or the empty tree when even that is missing. No origin

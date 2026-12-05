@@ -5,6 +5,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.5.13] - 2026-12-05
+
+### Changed
+- **Instruction files count as code.** A change made only of `.md` files skipped the code review and the security
+  review. Some `.md` files are instructions to an AI agent, not notes for people: `CLAUDE.md`, `AGENTS.md`, skills,
+  agent and rule files. A one-line edit there changes what the agent does on every later run. These files now get the
+  judgment gates like code, and an edit to one after the review voids the review receipt. Plain docs keep the
+  docs-only shortcut. The list is `scoping.instructions` (git glob pathspecs) and a repo can replace it.
+
+### Added
+- `ship-gate.sh docs-only` says whether the current change is docs-only and names any instruction file. `/shipgate`
+  asks it instead of judging file names itself.
+
+---
+
 ## [0.5.12] - 2026-12-04
 
 ### Added

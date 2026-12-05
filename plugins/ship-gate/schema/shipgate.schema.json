@@ -372,6 +372,12 @@
           "items": { "type": "string" },
           "description": "Globs that classify a path as UI."
         },
+        "instructions": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1, "pattern": "^(?!\\s*:)[^{}\\n]*\\S[^{}\\n]*$" },
+          "description": "Git glob pathspecs for instruction files: .md files that tell an AI agent how to behave (CLAUDE.md, AGENTS.md, skills, agent and rule files). They count as code, so a change to one is never docs-only. Replaces the built-in list. No brace globs, no pathspec magic (a leading ':'), no newlines."
+        },
         "security": {
           "type": "array",
           "items": { "type": "string" },
