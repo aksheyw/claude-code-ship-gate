@@ -5,6 +5,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.5.14] - 2026-12-05
+
+### Changed
+- **The secret scan looks inside zip files.** Git shows a zip as "binary", so a key inside one was never read and
+  could reach a remote. The scan now opens every zip the push would send, and every zip in the staged, unstaged and
+  untracked files. It reads the file names, the content of every file inside, and the zip's own comments. Text
+  saved as UTF-16 (a Windows export) inside a zip is read too. A file counts as a zip by its first bytes, whatever its name, so `.plugin`, `.jar` and `.docx` bundles are opened too. A zip that cannot be
+  read whole (locked with a password, cut short, or `unzip` not installed) stops the push: a scan that cannot run
+  never reads as clean. Not covered: a zip inside a zip, other archive types (tar, gz, 7z), Git LFS files.
+- `/shipgate` code-review coverage: a whole folder may be classified at once with one stated reason.
+
+---
+
 ## [0.5.13] - 2026-12-05
 
 ### Changed

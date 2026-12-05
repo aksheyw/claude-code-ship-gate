@@ -28,16 +28,46 @@ RAW=$(mktemp) || { rm -f "$SCANF" || :; die "could not create a temp file to sca
 # Only the final verdict may exit 0 or 1 (it sets DONE=1). Any other way out becomes 2: an abort on an unset name
 # under set -u reaches this trap under bash 3.2 with the status of the last command before it, often 0 = "clean";
 # a stray set -e exit is an unfinished scan, not a verdict. DONE=0 here also drops a DONE inherited from the caller.
-DONE=0; LST=""; trap 'st=$?; [ "${DONE:-0}" = 1 ] || st=2; rm -f "$SCANF" "$RAW" ${LST:+"$LST"} 2>/dev/null || :; exit "$st"' EXIT
+DONE=0; LST=""; ZT=""; ZB=""
+trap 'st=$?; [ "${DONE:-0}" = 1 ] || st=2; rm -f "$SCANF" "$RAW" ${LST:+"$LST"} ${ZT:+"$ZT"} ${ZB:+"$ZB"} 2>/dev/null || :; exit "$st"' EXIT
 # SCANF is opened ONCE, here, on fd 3. `grep >> "$SCANF"` failing to OPEN the file returns 1 before grep runs,
 # which add() read as "no + lines" and the scan then matched over an empty file: clean.
 exec 3>>"$SCANF" || die "could not open the scan file for writing"
 # add <what> : append the "+" lines of stdin to SCANF. grep 1 = none added; 2+ = it could not read or write => exit 2.
 add(){ local rc=0; grep -a '^+' >&3 || rc=$?; [ "$rc" -le 1 ] || die "could not read $1"; }
+# v0.5.14: the patterns and safe() sit above the scan so lib/archive-scan.sh can hide a key that is in a file name.
+# Case-SENSITIVE token patterns (AWS etc. are uppercase-anchored):
+CS_PATTERNS=(
+  '(A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}'
+  'sk-or-v1-[A-Za-z0-9]{20,}'
+  'sk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}'
+  'ey[A-Za-z0-9_-]{17,}\.ey[A-Za-z0-9_-]{17,}\.[A-Za-z0-9_-]{10,}'
+  'gh[pousr]_[0-9A-Za-z]{36}'
+  'xox[baprs]-[0-9A-Za-z-]{10,}'
+  '(sk|rk)_(test|live)_[0-9A-Za-z]{10,}'
+  'AIza[0-9A-Za-z_-]{35}'
+  '-----BEGIN[ A-Z]*PRIVATE KEY'
+  # P6.15 (2026-09-12): providers this list never covered. A Telegram bot token reached a
+  # public remote from a project using this gate on 2026-07-05 and this scanner did not see it.
+  'sk-ant-[A-Za-z0-9_-]{20,}'
+  'github_pat_[0-9A-Za-z_]{36,}'
+  'npm_[0-9A-Za-z]{36}'
+  'SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}'
+  # Telegram bot token. The 8-12 digit bot id, a colon, then a 35-char secret.
+  '[0-9]{8,12}:[A-Za-z0-9_-]{35,}'
+)
+# Case-INSENSITIVE keyword/value pattern:
+CI_PATTERNS=(
+  '(secret|api[_-]?key|password|access[_-]?token)["'"'"' ]*[:=][ ]*["'"'"'][A-Za-z0-9_+/=-]{20,}'
+)
+# safe <text> : 0 only if <text> matches none of the patterns. Any grep error counts as a match (hide, never leak).
+safe(){ local q rc
+  for q in "${CS_PATTERNS[@]}"; do rc=0; grep -qaE -- "$q" <<< "$1" || rc=$?; [ "$rc" = 1 ] || return 1; done
+  for q in "${CI_PATTERNS[@]}"; do rc=0; grep -qaiE -- "$q" <<< "$1" || rc=$?; [ "$rc" = 1 ] || return 1; done; }
 MODE="${1:-}"
 # Where each source ends in SCANF (its line count), so a block can name the file. Best effort: a failed count only
 # blurs the label in the message; it never changes what is scanned or the verdict.
-NC=""; NS=""; NU=""
+NC=""; NS=""; NU=""; NA=""
 lines(){ wc -l < "$SCANF" 2>/dev/null | tr -d ' ' || :; }
 # stdin is copied to a file first: BSD grep reports a READ error on stdin (e.g. stdin is a directory) as exit 1,
 # the same code as "no match"; cat fails loudly instead.
@@ -109,6 +139,24 @@ else
     # and on a read error, so the entries read are checked against that count: fewer means files went unread => exit 2.
     WANT=$(git ls-files --others --exclude-standard -z | tee "$LST" | tr -cd '\000' | wc -c) || die "could not list untracked files"
     WANT=$((WANT))                                                               # BSD wc pads with spaces
+  fi
+  # v0.5.14: zip files, from the same places as the text above (lib/archive-scan.sh). They go after the diffs and
+  # before the untracked text, because where() names a match's source by its line range (NA ends this part).
+  # -m with log.diffMerges=separate: a merge's own new files are listed against each parent, whatever the user's
+  # log.diffMerges says, on git older than 2.31 too (no --diff-merges there). log.showSignature=false: signature text
+  # would otherwise come before the first entry of a signed commit and hide it.
+  . "$HERE/lib/archive-scan.sh"
+  if [ "$RANGE" = 1 ]; then
+    sg_zip_raw_list "a commit this push would send" -c log.showRoot=true -c log.diffMerges=separate \
+      -c log.showSignature=false log --root -m --format= "${TIPS[@]}" ${XARGS[@]+"${XARGS[@]}"}
+  fi
+  if [ "$MODE" != "--marker" ]; then
+    sg_zip_raw_list "staged change" diff --cached
+    sg_zip_raw_list "unstaged change" diff
+    sg_zip_untracked "$LST"
+  fi
+  NA=$(lines)
+  if [ "$MODE" != "--marker" ]; then
     # Opened explicitly: a failed `done < "$LST"` did not stop the script, and the scan went on as clean.
     exec 4< "$LST" || die "could not open the untracked-file list"
     GOT=0
@@ -124,48 +172,21 @@ else
     [ "$GOT" -eq "$WANT" ] || die "could not read the whole untracked-file list ($GOT of $WANT entries)"
   fi
 fi
-# Case-SENSITIVE token patterns (AWS etc. are uppercase-anchored):
-CS_PATTERNS=(
-  '(A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}'
-  'sk-or-v1-[A-Za-z0-9]{20,}'
-  'sk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}'
-  'ey[A-Za-z0-9_-]{17,}\.ey[A-Za-z0-9_-]{17,}\.[A-Za-z0-9_-]{10,}'
-  'gh[pousr]_[0-9A-Za-z]{36}'
-  'xox[baprs]-[0-9A-Za-z-]{10,}'
-  '(sk|rk)_(test|live)_[0-9A-Za-z]{10,}'
-  'AIza[0-9A-Za-z_-]{35}'
-  '-----BEGIN[ A-Z]*PRIVATE KEY'
-  # P6.15 (2026-09-12): providers this list never covered. A Telegram bot token reached a
-  # public remote from a project using this gate on 2026-07-05 and this scanner did not see it.
-  'sk-ant-[A-Za-z0-9_-]{20,}'
-  'github_pat_[0-9A-Za-z_]{36,}'
-  'npm_[0-9A-Za-z]{36}'
-  'SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}'
-  # Telegram bot token. The 8-12 digit bot id, a colon, then a 35-char secret.
-  '[0-9]{8,12}:[A-Za-z0-9_-]{35,}'
-)
-# Case-INSENSITIVE keyword/value pattern:
-CI_PATTERNS=(
-  '(secret|api[_-]?key|password|access[_-]?token)["'"'"' ]*[:=][ ]*["'"'"'][A-Za-z0-9_+/=-]{20,}'
-)
 found=0
 # where <grep flag> <pattern> : print where the pattern matched (at most 5 places), never the matched text.
 # Diff lines are named by the last "+++ " file header before them; untracked files are grepped again for line numbers.
 # ponytail: an ADDED content line that itself starts with "++ " looks like a header and can mislabel the file after
 # it -- parse the full diff (with its "--- " lines) if that ever misleads someone. Because such a "name" is file
 # content, every line is checked by safe() before it is printed, so a key cannot leak through it.
-# safe <text> : 0 only if <text> matches none of the patterns. Any grep error counts as a match (hide, never leak).
-safe(){ local q rc
-  for q in "${CS_PATTERNS[@]}"; do rc=0; grep -qaE -- "$q" <<< "$1" || rc=$?; [ "$rc" = 1 ] || return 1; done
-  for q in "${CI_PATTERNS[@]}"; do rc=0; grep -qaiE -- "$q" <<< "$1" || rc=$?; [ "$rc" = 1 ] || return 1; done; }
 where(){ local flag="$1" p="$2" out f n
   grep -n"$flag"E -- "$p" "$SCANF" | cut -d: -f1 > "$RAW" || return 1             # RAW is free once scanning is done
-  out=$(awk -v mode="$MODE" -v nc="$NC" -v ns="$NS" -v nu="$NU" '
+  out=$(awk -v mode="$MODE" -v nc="$NC" -v ns="$NS" -v nu="$NU" -v na="$NA" '
     NR == FNR { hit[$1] = 1; next }
     { if (mode == "--stdin") s = "standard input"
       else if (nc != "" && FNR <= nc + 0) s = "a commit this push would send"
       else if (ns != "" && FNR <= ns + 0) s = "staged change"
       else if (nu != "" && FNR <= nu + 0) s = "unstaged change"
+      else if (na != "" && FNR <= na + 0) s = "inside a zip file"
       else if (nu != "") s = "U"
       else s = "unknown source" }
     s != last { hdr = ""; last = s }

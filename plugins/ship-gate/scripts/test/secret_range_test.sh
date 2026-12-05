@@ -388,6 +388,7 @@ assert_eq "$RC" "2" "T41b: untracked-file list read ends early => rc 2, never cl
 # command before it, so the scan exited 0 ("clean") or 1 ("secret found") without finishing. Only the final verdict
 # may say 0 or 1. Seam: a copy of the scanner beside a fake lib/config.sh that reads an unset name when sourced.
 mk main; printf 'k="%s"\n' "$KEY" > "$W/u.txt"; CP="$ROOT/n1copy"; mkdir -p "$CP/lib"; cp "$SCAN" "$CP/secret-scan.sh"
+cp "$DIR/../lib/archive-scan.sh" "$CP/lib/"   # v0.5.14: the scanner sources it
 n1(){ printf '%s\nsg_protected_branches(){ echo main; }\n' "$1" > "$CP/lib/config.sh"
   RC=0; OUT=$( cd "$W" && env -u SG_T42_UNSET ${2:+"$2"} bash "$CP/secret-scan.sh" 2>&1 ) || RC=$?; }
 n1 'true; : "$SG_T42_UNSET"'

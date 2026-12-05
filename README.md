@@ -83,7 +83,7 @@ A **skill** is a markdown file of instructions Claude loads when a matching task
 | `ship-gate.sh` | Script | The deterministic runner: runs the gates, emits the file list a review has to cover, and `doctor` audits an existing config and proposes the fix. Reusable in CI, the automated checks a code host like GitHub runs for you. |
 | `shipgate.schema.json` | Config | A JSON Schema (Draft-07) for `.shipgate.json`. |
 
-Everything deterministic is **bash, jq and awk**; the skills hold prompt logic only. The test suite is **1021 assertions** across `plugins/ship-gate/scripts/test/*_test.sh`, with no framework required.
+Everything deterministic is **bash, jq and awk** (plus `unzip`, needed only when a change holds a zip file); the skills hold prompt logic only. The test suite is **1065 assertions** across `plugins/ship-gate/scripts/test/*_test.sh`, with no framework required.
 
 ## The two failures I care most about catching
 

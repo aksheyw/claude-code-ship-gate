@@ -118,7 +118,8 @@ reports WITHOUT pushing.
      `bash "${CLAUDE_PLUGIN_ROOT}/scripts/ship-gate.sh" changed-files .`: one path per line, computed in
      bash from git, NOT from your reading of the diff. That list is the denominator. The reviewer must
      account for **every** path on it: either reviewed, or explicitly classified as needing no review (a
-     lockfile, a generated file, a pure rename, a binary asset) **with the reason stated**. Report coverage
+     lockfile, a generated file, a pure rename, a binary asset) **with the reason stated**. A whole folder may be
+     classified at once (archived records, for example) with one reason that covers every path in it. Report coverage
      as `N/M files` in the summary. If any path is unaccounted for, the gate is **INCOMPLETE, not passed**:
      say which files were missed, review those specifically, and only then accept the verdict. Never
      accept "looks good overall" over a subset of a large changeset: that is the failure this exists to
