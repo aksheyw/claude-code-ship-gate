@@ -79,8 +79,11 @@ newrepo; git config url."$B1".insteadOf origin; mark
 assert_contains "$(runj 'git push origin main')" "deny" "R27b: no remotes, but url.*.insteadOf rewrites origin => deny"
 newrepo; git remote add origin "$B1"; git remote add upstream "$B2"; mark
 # Quotes are honored: these are normal pushes to origin and must not be blocked (agy review, 2026-12-04).
-assert_eq "$(runj 'git -C "/tmp/My Projects/repo" push origin main')" "" "R31: -C with a quoted path containing spaces => allow"
-assert_eq "$(runj 'git -C "/tmp/repo (1)" push origin main')" "" "R32: -C with a quoted path containing parentheses => allow"
+# v0.5.15: the push is now judged in the -C folder, and a folder that does not exist is denied. So the spaced and
+# parenthesised paths are real links to this repo (they were made-up /tmp paths, judged against the session repo).
+QP=$(mktemp -d); mkdir -p "$QP/My Projects"; ln -s "$PWD" "$QP/My Projects/repo"; ln -s "$PWD" "$QP/repo (1)"
+assert_eq "$(runj "git -C \"$QP/My Projects/repo\" push origin main")" "" "R31: -C with a quoted path containing spaces => allow"
+assert_eq "$(runj "git -C \"$QP/repo (1)\" push origin main")" "" "R32: -C with a quoted path containing parentheses => allow"
 # v0.5.10: these use git log --grep (read-only), not git commit or git tag: another git command that can move a ref in the
 # same command as the push is now denied (checkpush_commitpush_test.sh). The quoting under test is the same.
 assert_eq "$(runj 'git log --grep "docs: explain git push workflow" && git push origin main')" "" "R33: 'git push' inside a quoted message => allow"

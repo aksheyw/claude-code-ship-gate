@@ -43,10 +43,485 @@ case "$CMD" in
   *)            exit 0 ;;                  # neither => cannot be a git push => allow (backup)
 esac
 
+deny(){ jq -n --arg r "$1" '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'; exit 0; }
+
+# --- Command-position-aware "is this a git push?" detection (O(n)).
+# The old check grepped the WHOLE command for "git push", which (a) false-POSITIVES on
+# the substring inside a quoted string (a commit message, an echo) and (b) false-NEGATIVES
+# on "git -C <path> push" (no adjacent "git push"). Both are fixed here.
+#
+# A command is a git push when, in SOME command segment, the first word is `git`, then
+# zero or more git GLOBAL options, then `push` as the next word. We split the command into
+# segments and tokenize each, honoring single/double quotes so a separator or the word
+# `push` INSIDE quotes never counts.
+#
+# WHY AWK: the previous bash implementation walked the string with ${s:i:1} inside a for
+# loop. Indexed substring extraction in a loop is O(n^2) in bash — a 100k-char command took
+# ~100s. The hook times out at 15s and Claude treats a hook TIMEOUT as NON-BLOCKING, so a
+# padded command would evade the gate (FAIL-OPEN). awk processes input in C in a single
+# O(n) pass. We pass $CMD on STDIN (not -v, which has backslash-escaping pitfalls) and set
+# RS to a NUL-free control sentinel so awk reads the WHOLE input as ONE record — our state
+# machine handles embedded newlines itself (an UNQUOTED newline is a segment separator; a
+# QUOTED newline stays in the token). awk is POSIX-ubiquitous (macOS/Linux/WSL/git-bash).
+# PORTABILITY: escapes use OCTAL (\001 sentinel, \047 single-quote) — \xNN hex escapes are a
+# gawk/BWK extension that historical mawk (Debian/Ubuntu /usr/bin/awk) does NOT honor; octal
+# is POSIX and works on gawk, mawk, and BWK awk alike.
+#
+# DEPENDENCY/FAIL-CLOSED: if awk is missing or errors, we DO NOT silently treat the command
+# as "not a push" (that would be fail-OPEN). The pre-filter above already guarantees $CMD
+# contains "push", so on awk failure we fall through to the (fail-CLOSED) downstream marker
+# logic rather than allowing — i.e. "contains push, parse uncertain" => proceed to gate.
+
+# _awk_is_push: O(n) single-pass tokenizer/segmenter. Reads $CMD on stdin (one record).
+# Exit 0 if some segment is `git [globals...] push`; exit 1 otherwise.
+# Semantics mirror the old bash code exactly:
+#   - segment separators (UNQUOTED): ; & | newline  (& and | are the intentional safe
+#     superset of && and ||).
+#   - token separators (UNQUOTED): space and tab.
+#   - quote chars (' ") are RETAINED in the token; inside a quote, separators/whitespace
+#     and the word `push` do not split or terminate.
+#   - QUOTE FLAVORS (parity must match bash so a quoted mention cannot leak as a real push):
+#       * plain '...'  : backslash is LITERAL; the string ends at the next '.
+#       * "..."        : backslash escapes the next char; \" does NOT close (quote stays open).
+#       * $'...'       : bash ANSI-C quoting — backslash ESCAPES inside, so \' is a literal
+#                        apostrophe that does NOT close; the string ends at the next UNescaped
+#                        '. An odd number of \' flips quote parity in bash, so the machine must
+#                        model it or a `commit -m $'it\'s'` + push leaks as ALLOW (fail-open).
+#                        Modeled via the sqesc flag in the single-quote branch below.
+#       * $"..."       : locale double-quote — behaves like "..."; handled by the "-branch
+#                        (the bare $ is an ordinary in-token char; the following " opens it).
+#   - token0 must be literally `git` (quoted "git" keeps quotes and won't match).
+#   - skip globals: -C / -c / --git-dir / --work-tree / --namespace each consume the
+#     FOLLOWING token (space-separated value form); any other -… token (incl. --foo=bar
+#     and the =-forms like --git-dir=/p) skips itself only.
+#   - the next token after the globals must be literally `push`.
+_AWK_PROG='
+# Tokens are stored as (start,len) indices into the char array ch[] — NEVER as accumulated
+# strings. Accumulating a token via "tok = tok c" in the char loop is O(n^2) in BWK awk
+# (each concat re-copies the growing string); a single giant filler token would reopen the
+# timeout-padding fail-open. (start,len) bookkeeping is O(1) per char.
+function reset_seg() { ntok = 0; ts = 0; tl = 0; started = 0 }
+function end_tok() { if (started) { ntok++; tstart[ntok] = ts; tlen[ntok] = tl; started = 0 } }
+# tokval(k): materialize token k from ch[]. ONLY call after length-gating (k is short),
+# so we never build a huge string. O(len of token k).
+function tokval(k,   s, p, e) { s = ""; p = tstart[k]; e = p + tlen[k] - 1; for (; p <= e; p++) s = s ch[p]; return s }
+# tokeq(k, want): true iff token k equals literal `want`. Length-gate first (O(1)) so a
+# giant token short-circuits without materialization.
+function tokeq(k, want) { if (tlen[k] != length(want)) return 0; return tokval(k) == want }
+# is_assign(k): true iff token k is a shell env-assignment prefix: a valid shell NAME
+# (^[A-Za-z_][A-Za-z0-9_]*) immediately followed by the = sign. Scans ch[] directly from
+# the token start — O(token length), no materialization of a huge token. A token with no =
+# (e.g. a long filler) bails at the first non-name char, so the scan stays O(n) overall.
+# NOTE: comments here avoid a literal single-quote on purpose — _AWK_PROG is a bash
+# single-quoted string, so a stray apostrophe would terminate it and corrupt the program.
+function is_assign(k,   p, e, first, ci, c2) {
+  p = tstart[k]; e = p + tlen[k] - 1
+  if (p > e) return 0                 # empty token cannot be an assignment
+  for (ci = p; ci <= e; ci++) {
+    c2 = ch[ci]
+    if (c2 == "=") return (ci > p)    # = ends the name; assignment iff the name was non-empty
+    first = (ci == p)
+    if (first) {                      # first char: [A-Za-z_]
+      if (!((c2 >= "A" && c2 <= "Z") || (c2 >= "a" && c2 <= "z") || c2 == "_")) return 0
+    } else {                          # subsequent: [A-Za-z0-9_]
+      if (!((c2 >= "A" && c2 <= "Z") || (c2 >= "a" && c2 <= "z") || (c2 >= "0" && c2 <= "9") || c2 == "_")) return 0
+    }
+  }
+  return 0                            # reached end of token without an = sign => not an assignment
+}
+function seg_is_push(   j, cw) {
+  # Skip leading env-assignment tokens (VAR=value ...). Each is a SINGLE token; do NOT
+  # consume a following token. The first non-assignment token is the command word.
+  cw = 1
+  while (cw <= ntok && is_assign(cw)) cw++
+  if (cw > ntok) return 0             # nothing but assignments => not a command
+  if (!tokeq(cw, "git")) return 0     # command word must be literally git
+  j = cw + 1
+  while (j <= ntok) {
+    # value-taking globals (space-separated value form): skip the option AND its value.
+    if (tokeq(j, "-C") || tokeq(j, "-c") || tokeq(j, "--git-dir") || tokeq(j, "--work-tree") || tokeq(j, "--namespace")) { j += 2; continue }
+    # any other option token (incl. --foo=bar and =-forms like --git-dir=/p): skip itself.
+    # Only need the FIRST char — O(1), no materialization of a long flag value.
+    if (tlen[j] >= 1 && ch[tstart[j]] == "-") { j += 1; continue }
+    break
+  }
+  if (j <= ntok && tokeq(j, "push")) return 1
+  return 0
+}
+# ---- v0.5.15 DIR MODE (awk -v mode=dir): which folder each push runs in (K1). ----
+# With mode unset none of the d_ functions run and the program behaves exactly as before. In dir mode the scan does
+# not stop at the first push. END prints, for the commands up to the LAST push: CD<TAB>path, PUSH<TAB>C1<US>C2...
+# (the push -C values, US = octal 037), or one BAD<TAB>reason<TAB>given line when the folder cannot be known.
+# Nothing is printed when the command has no push. A BAD shape after the last push changes nothing.
+function d_pre(k, want,   L2, p) {
+  L2 = length(want); if (tlen[k] < L2) return 0
+  for (p = 0; p < L2; p++) if (ch[tstart[k] + p] != substr(want, p + 1, 1)) return 0
+  return 1
+}
+# d_show(k): token k as typed, cut to 200 characters, with tab, newline and US made harmless (for the deny text).
+function d_show(k,   s, p, e, c) {
+  s = ""; p = tstart[k]; e = p + tlen[k] - 1; if (e > p + 199) e = p + 199
+  for (; p <= e; p++) { c = ch[p]; if (c == "\t" || c == "\n" || c == "\037") c = "?"; s = s c }
+  if (tlen[k] > 200) s = s "..."
+  return s
+}
+# d_bad: keep the FIRST reason and how many pushes came before it. It only matters if a push comes at or after it.
+function d_bad(reason, k) { if (d_badr == "") { d_badr = reason; d_badp = d_npush; d_badg = (k > 0 ? d_show(k) : "") } }
+# ponytail: at most 64 cd/-C/push steps; the 65th is a BAD at once, before any more string building (a 2 MB command
+# of -C pairs took 7 s when the cap ran at the end; a hook that times out ALLOWS the push). Raise it only if a real
+# command needs more.
+function d_ev(s) { d_nev++; d_n++; if (d_n > 64) d_bad("too many cd or -C steps", 0); if (d_nev <= 65) d_evs[d_nev] = s }
+# d_unq(k): the path token k means, quotes removed the way bash removes them. Sets d_ub (reason) when it cannot
+# be known without running the shell: any dollar sign or backtick (a variable, $(...), ANSI-C quoting), a ~user
+# form, a tab, newline or US in the result. Length-gated FIRST, so the string building below stays O(1024).
+function d_unq(k,   p, e, c, q, s, h) {
+  d_ub = ""
+  if (tlen[k] > 1024) { d_ub = "the path is longer than 1024 characters"; return "" }
+  p = tstart[k]; e = p + tlen[k] - 1; s = ""; q = ""
+  for (; p <= e; p++) {
+    c = ch[p]
+    if (c == "$" || c == "`") { d_ub = "the path holds a dollar sign or a backtick"; return "" }
+    if (q == "\047") { if (c == "\047") q = ""; else s = s c; continue }
+    if (q == "\"") {
+      if (c == "\\" && p < e && (ch[p + 1] == "\"" || ch[p + 1] == "\\")) { p++; s = s ch[p]; continue }
+      if (c == "\"") q = ""; else s = s c
+      continue
+    }
+    if (c == "\\") { if (p < e) { p++; s = s ch[p] }; continue }
+    if (c == "\047" || c == "\"") { q = c; continue }
+    s = s c
+  }
+  if (index(s, "\t") || index(s, "\n") || index(s, "\037")) { d_ub = "the path holds a tab, a newline or a control character"; return "" }
+  if (ch[tstart[k]] == "~") {           # an UNQUOTED leading tilde: bash expands ~ and ~/x to HOME
+    h = ENVIRON["HOME"]
+    if (h == "") { d_ub = "the path starts with ~ and HOME is not set"; return "" }
+    if (s == "~") s = h
+    else if (substr(s, 1, 2) == "~/") s = h substr(s, 2)
+    else { d_ub = "the path is a ~user form"; return "" }
+  }
+  return s
+}
+# d_sep: one unquoted separator in dir mode. && and || are read as ONE separator (i advances past the second char).
+# An ampersand next to < or > is a redirection (2>&1), not a background job.
+function d_sep(c, i, n,   kind, e2) {
+  if (c == "&") {
+    if (i < n && ch[i + 1] == "&") { kind = "and"; i++ }
+    else if ((i > 1 && (ch[i - 1] == ">" || ch[i - 1] == "<")) || (i < n && ch[i + 1] == ">")) kind = "redir"
+    else kind = "bg"
+  } else if (c == "|") {
+    if (i < n && ch[i + 1] == "|") { kind = "or"; i++ } else kind = "pipe"
+  } else if (c == ";") {
+    if (i < n && ch[i + 1] == ";") kind = "other"; else kind = "semi"
+  } else if (c == "\n") kind = "nl"
+  else { kind = "paren"; d_paren = 1 }
+  # A newline right after && || or | (an empty segment) continues the same list in bash: not a separator (round 4).
+  if (kind == "nl" && ntok == 0 && (d_prev == "and" || d_prev == "or" || d_prev == "pipe")) return i
+  e2 = (ntok == 0)
+  d_seg(kind)
+  # A background & matters only when a push comes after it, or when it ends the list holding a push (round 5).
+  if (kind == "bg") { d_bgpend = 1; if (d_lpush) d_bgbad = 1 }
+  reset_seg()
+  d_prev = kind
+  # And-or list bookkeeping (round 3). A list ends at ; newline & ( ). d_lnf: the next segment is NOT the first of its
+  # list. d_lor: an || came earlier in this list. d_cdcond: a cd that is not first in its list is still followed only
+  # by &&; the first other separator ends that chain, and a push after it may run where the cd never happened.
+  if (kind == "semi" || kind == "nl" || kind == "bg" || kind == "other" || kind == "paren") { d_lnf = 0; d_lor = 0; d_lpush = 0 }
+  else { if (!e2) d_lnf = 1; if (kind == "or") d_lor = 1 }
+  if (d_cdcond && kind != "and") { d_cdcond = 0; d_cdbroken = 1 }
+  return i
+}
+function d_kw(w) {
+  return (w == "if" || w == "then" || w == "else" || w == "elif" || w == "do" || w == "while" || w == "until" || w == "!" || w == "{" || w == "command" || w == "exec" || w == "time" || w == "nohup")
+}
+# d_seg(endk): one finished segment; endk is the separator that ended it ("end" at the end of the command).
+# d_asg(k, name): token k assigns name (name= or name+=), also as a quoted export/declare argument ("HOME=x").
+function d_asg(k, name,   p, e, L2, i2) {
+  p = tstart[k]; e = p + tlen[k] - 1
+  if (ch[p] == "\047" || ch[p] == "\"") p++
+  L2 = length(name); if (p + L2 > e) return 0
+  for (i2 = 0; i2 < L2; i2++) if (ch[p + i2] != substr(name, i2 + 1, 1)) return 0
+  if (ch[p + L2] == "=") return 1
+  return (ch[p + L2] == "+" && p + L2 + 1 <= e && ch[p + L2 + 1] == "=")
+}
+# d_word(k): token k with quotes and escapes removed, for a short token only ("" when it cannot be known).
+function d_word(k,   u) { if (tlen[k] > 16) return ""; u = d_unq(k); if (d_ub != "") return ""; return u }
+function d_seg(endk,   cw, j, k, v, w, u, list, nc) {
+  if (ntok == 0) return
+  for (k = 1; k <= ntok; k++) {   # O(1) per token: a prefix test, never a full materialization
+    if (d_pre(k, "GIT_DIR=") || d_pre(k, "GIT_WORK_TREE=")) d_bad("GIT_DIR or GIT_WORK_TREE is set", k)
+    else if (tokeq(k, "--git-dir") || tokeq(k, "--work-tree") || d_pre(k, "--git-dir=") || d_pre(k, "--work-tree=")) d_bad("--git-dir or --work-tree is used", k)
+    else if ((d_asg(k, "HOME") || d_asg(k, "CDPATH")) && !d_hasg) { d_hasg = 1; d_hasgp = d_npush; d_hasgk = d_show(k) }   # judged in d_end
+  }
+  cw = 1
+  while (cw <= ntok && is_assign(cw)) cw++
+  if (cw > ntok) return
+  w = (tlen[cw] <= 16) ? tokval(cw) : ""
+  u = d_word(cw)                     # "cd", \cd and c\d still run the cd builtin
+  if (u != w && (u == "cd" || u == "pushd" || u == "popd" || u == "builtin" || u == "command")) { d_bad("a quoted or escaped cd, pushd, popd, builtin or command", cw); return }
+  if (w == "pushd" || w == "popd" || w == "builtin") { d_bad("pushd, popd or builtin changes the folder", cw); return }
+  if (d_kw(w) && cw < ntok) {
+    v = d_word(cw + 1)
+    if (v == "cd" || v == "pushd" || v == "popd" || v == "builtin") { d_bad("a cd behind a shell keyword or wrapper", cw + 1); return }
+  }
+  if (w == "cd") {
+    d_cdseen = 1
+    if (d_n >= 64) { d_bad("too many cd or -C steps", cw); return }
+    # A cd counts only if it surely ran: first in its list, or later in the same list as the push with only && before the
+    # push and no || before the cd (round 3). Anything else is a BAD once a push follows.
+    if (d_lnf) {
+      if (d_lor) { d_bad("the cd may be skipped: an || comes before it", cw); return }
+      d_cdcond = 1
+    }
+    # A cd after a pipe or || may not run, or runs in a subshell. A cd not followed by &&, ; or a newline runs the
+    # next command elsewhere (|| | &). Parentheses are reported by the paren rule in d_end.
+    if (!(d_prev == "" || d_prev == "and" || d_prev == "semi" || d_prev == "nl" || d_prev == "bg" || d_prev == "paren")) { d_bad("the cd comes after a pipe or ||", cw); return }
+    if (!(endk == "and" || endk == "semi" || endk == "nl" || endk == "paren")) { d_bad("the cd is not followed by &&, ; or a newline", cw); return }
+    if (ntok - cw >= 2) { d_bad("the cd has more than one argument", cw + 1); return }
+    if (ntok == cw) {
+      v = ENVIRON["HOME"]; if (v == "") { d_bad("a bare cd and HOME is not set", cw); return }
+      d_ev("CD\t" v); return
+    }
+    if (ch[tstart[cw + 1]] == "-") { d_bad("the cd has an option", cw + 1); return }
+    v = d_unq(cw + 1); if (d_ub != "") { d_bad(d_ub, cw + 1); return }
+    # With CDPATH set, bash looks a relative path up in CDPATH first (not for /, ./, ../, . or ..).
+    if (ENVIRON["CDPATH"] != "" && v != "" && v != "." && v != ".." && v !~ /^(\/|\.\/|\.\.\/)/) { d_bad("CDPATH is set and the cd path is relative", cw + 1); return }
+    d_ev("CD\t" v); return
+  }
+  if (seg_is_push()) {
+    # A lone & after the cd (cd x && build & git push) runs the cd in a background subshell: the push does not move.
+    if (d_bgcd) d_bad("a command between the cd and the push runs in the background", 0)
+    if (d_cdbroken) d_bad("an earlier cd may have been skipped", 0)
+    if (d_bgpend) d_bgbad = 1
+    d_lpush = 1
+    list = ""; nc = 0; j = cw + 1
+    while (j <= ntok) {                # the same walk as seg_is_push, collecting the -C values in order
+      if (tokeq(j, "-C")) {
+        if (j < ntok) {
+          if (d_n + nc >= 64) { d_bad("too many cd or -C steps", j + 1); d_npush++; return }
+          if (ch[tstart[j + 1]] == "~") d_tpush = 1
+          d_anyC = 1; v = d_unq(j + 1); if (d_ub != "") { d_bad(d_ub, j + 1); d_npush++; return }; list = list (nc ? "\037" : "") v; nc++ }
+        j += 2; continue
+      }
+      if (tokeq(j, "-c") || tokeq(j, "--git-dir") || tokeq(j, "--work-tree") || tokeq(j, "--namespace")) { j += 2; continue }
+      if (tlen[j] >= 1 && ch[tstart[j]] == "-") { j += 1; continue }
+      break
+    }
+    d_n += nc
+    if (d_cdseen) d_cdpush = 1
+    d_ev("PUSH\t" list)
+    d_npush++; d_lastev = d_nev; d_nlast = d_n
+    return
+  }
+  if (endk == "bg" && d_cdseen) d_bgcd = 1
+}
+function d_end(   k) {
+  if (d_npush == 0) return
+  if (d_badr != "" && d_npush > d_badp) { print "BAD\t" d_badr "\t" d_badg; return }
+  if (d_paren && d_cdpush) { print "BAD\tparentheses around a cd make its scope unclear\t"; return }
+  if (d_bgbad && d_cdpush) { print "BAD\ta background job (&) in a command with a cd\t"; return }
+  if (d_hd && (d_cdseen || d_anyC)) { print "BAD\ta here-document (<<) in a command with a cd or -C\t"; return }
+  # HOME or CDPATH text matters only when a cd, or a ~ path, can read it (round 3: printf HOME=x && git push is fine).
+  if (d_hasg && d_npush > d_hasgp && (d_cdpush || d_tpush)) { print "BAD\tHOME or CDPATH is changed before the push\t" d_hasgk; return }
+  for (k = 1; k <= d_lastev; k++) print d_evs[k]
+}
+# scan(s): O(n) single-pass tokenizer/segmenter over the WHOLE reconstructed command buffer
+# s. Sets the global `found` to 1 if some segment is `git [globals...] push`. Returns early
+# once found. Pulled into a function (was inline in the main rule) because F3 moves the scan
+# to END over a reconstructed buffer rather than over a single RS-delimited record.
+#
+# PERF: split the buffer into a per-character array ONCE (split is O(n)), then index the
+# array (O(1) per access). We must NOT call substr(s,i,1) inside the loop — in BWK awk
+# (macOS /usr/bin/awk) substr re-walks from the start each call, which is O(n^2). split is
+# linear, and we track token boundaries (not strings) so the whole pass is O(n).
+function scan(s,   q, esc, sqesc, n, i, c) {
+  q = ""          # current open quote char ("" = none; "\047" = single; "\"" = double)
+  esc = 0         # escaped flag: previous char was an active backslash escape
+  sqesc = 0       # 1 iff the open single-quote was opened via dollar+\047 (bash ANSI-C
+                  # quoting, which HONORS backslash escapes); 0 for a PLAIN single-quote
+                  # (backslash literal). NOTE: comments here must NOT contain a literal
+                  # single-quote char — _AWK_PROG is a bash single-quoted string; a stray
+                  # one would terminate it. Use the word or \047 instead.
+  reset_seg()
+  n = split(s, ch, "")
+  for (i = 1; i <= n; i++) {
+    c = ch[i]
+    # Backslash-escape parity (mirror bash). When set, THIS char is an ordinary in-token
+    # char with NO special role (not quote/separator/whitespace); clear the flag. The
+    # backslash that set it was itself an in-token char (handled below where esc is SET),
+    # so the token is already started — just extend it.
+    if (esc) {
+      tl++                         # token already started by the backslash; extend it
+      esc = 0
+    } else if (q == "\047") {      # \047 = single quote (octal, POSIX).
+      # PLAIN single-quote (sqesc==0): backslash is LITERAL; only \047 closes.
+      # ANSI-C dollar+\047 (sqesc==1): backslash ESCAPES the next char (so a \047 right after
+      #   a backslash does NOT close, mirroring bash); an UNescaped \047 closes and clears
+      #   sqesc. (No literal single-quote in these comments on purpose — see note above.)
+      tl++
+      if (sqesc && c == "\\") esc = 1             # ANSI-C: backslash escapes next; \\047 stays in-token
+      else if (c == "\047") { q = ""; sqesc = 0 } # unescaped \047 closes (both plain and ANSI-C)
+    } else if (q == "\"") {        # double quote: backslash escapes next; " closes; else in-token
+      tl++
+      if (c == "\\") esc = 1       # \\ literal, \" does NOT close — keeps quote parity
+      else if (c == "\"") q = ""
+    } else if (c == "\\") {        # unquoted backslash: escapes next char (\;, \ , \" are literal)
+      if (!started) { ts = i; tl = 0; started = 1 }
+      tl++
+      esc = 1
+    } else if (c == "$" && i < n && ch[i+1] == "\047") {  # unquoted dollar+\047 : ANSI-C string.
+      # O(1) lookahead (ch[i+1], guarded by i<n so no out-of-bounds; an out-of-range index
+      # would just read empty and not match). Consume BOTH the dollar and the opening \047 as
+      # in-token chars, then enter single-quote state with escapes HONORED (sqesc=1). i++ steps
+      # past the \047. dollar+doublequote (locale string) is NOT matched here: a bare dollar
+      # falls through to the ordinary-in-token case and the following doublequote opens a
+      # normal double-quote via the branch above — so dollar+doublequote stays correct.
+      if (!started) { ts = i; tl = 0; started = 1 }
+      tl++          # the dollar
+      tl++          # the opening \047 (we consume i+1 here)
+      i++           # advance past the \047 so the loop does not re-read it
+      q = "\047"
+      sqesc = 1
+    } else if (c == "\047" || c == "\"") {   # unquoted quote: open quote, char is in-token
+      q = c
+      if (!started) { ts = i; tl = 0; started = 1 }
+      tl++
+    } else if (c == ";" || c == "&" || c == "|" || c == "\n" || c == "(" || c == ")") {
+      # unquoted segment separator. ( and ) are shell metacharacters that ALWAYS separate
+      # commands (subshell grouping), so `(git push)` / `(cd x && git push)` end a segment at
+      # the paren — without this, `push` glued to `)` (token `push)` != `push`) and the gate
+      # missed (fail-open). A QUOTED paren never reaches here (it is consumed by the quote
+      # branches above), so `echo "(git push)"` stays a single echo segment (no false positive).
+      end_tok()
+      if (mode == "dir") { i = d_sep(c, i, n); continue }   # v0.5.15: dir mode reads every segment
+      if (seg_is_push()) { found = 1; return }
+      reset_seg()
+    } else if (c == " " || c == "\t") {       # unquoted token separator
+      end_tok()
+    } else if (mode == "dir" && c == "#" && !started) {   # v0.5.15 round 5: a # starting a word is a comment
+      while (i < n && ch[i + 1] != "\n") i++
+    } else {                       # ordinary in-token char (incl. any control byte such as
+      if (!started) { ts = i; tl = 0; started = 1 }   # 0x01 SOH — see F3 below; it does not
+      tl++                                            # split, it is just token data)
+      if (mode == "dir" && c == "<" && i < n && ch[i + 1] == "<" && ch[i + 2] != "<" && (i == 1 || ch[i - 1] != "<")) d_hd = 1   # not <<<   # v0.5.15: an unquoted here-document
+    }
+  }
+  # A trailing backslash at end-of-input leaves esc=1 with no next char: the backslash was
+  # already counted as an in-token char above, so the token simply ends below. No crash.
+  end_tok()
+  if (mode == "dir") { d_seg("end"); return }
+  if (seg_is_push()) found = 1
+}
+{
+  # F3 FIX — read the ENTIRE stdin as ONE buffer regardless of content. The old code set
+  # RS="\001" assuming 0x01 never appears in a command; false — a SOH can ride through the JSON
+  # envelope as a literal byte and SPLIT the single record into many, resetting quote state
+  # mid-string (parity scramble => fail-open). Here RS is the DEFAULT (newline): each input
+  # line is a record, and we reconstruct the original command by re-joining records with "\n"
+  # (NR>1 ? "\n" : "" puts the separators back exactly). Any control byte (incl. 0x01) is now
+  # ordinary record DATA and reaches the state machine as an in-token char; real embedded
+  # newlines are restored and the state machine still treats an UNQUOTED one as a separator.
+  buf = buf (NR > 1 ? "\n" : "") $0
+}
+END {
+  # F1 FIX — remove backslash-newline LINE CONTINUATIONS before tokenizing. In bash a
+  # backslash immediately followed by a newline is removed and the surrounding text joined
+  # (`git \<NL>push` == `git push`; `gi\<NL>t push` == `git push`). Doing this string-level on
+  # the whole buffer mirrors bash and is the single place the join can happen. SAFE inside
+  # single-quotes (where bash keeps \<NL> literal): removal only SHORTENS inert quoted DATA —
+  # the single-quote bytes (0x27) are never a backslash or newline, so quote boundaries are
+  # untouched; it cannot forge or hide an unquoted push. O(n): one linear gsub pass.
+  gsub(/\\\n/, "", buf)
+  scan(buf)
+  if (mode == "dir") { d_end(); exit 0 }
+  exit (found ? 0 : 1)
+}
+'
+
+# --- v0.5.15 (K1): judge the repo being PUSHED, not the session folder.
+# Before this, REPO_ROOT and the current branch came from the hook's own folder, so 'git -C X push' and
+# 'cd X && git push' were judged against the session's repo: a gated repo pushed from an ungated folder was ALLOWED,
+# and a feature-branch push of another repo from a session on main was DENIED (PROBE.md, 2026-12-05).
+# Base folder: the JSON .cwd when it is an absolute path to an existing folder (Claude Code sets it to the folder
+# after Claude's cd), else the hook's own folder (the old behaviour). The awk parser above, in dir mode, lists each
+# cd and each push's -C values with the SAME tokenizer that decides "is this a push". Every push must run in an
+# existing folder, and all pushes in one command must land in one repo.
+_TAB=$'\t'
+_jcwd=$(printf '%s' "$INPUT" | jq -r 'if (.cwd|type) == "string" then .cwd else "" end' 2>/dev/null) || _jcwd=""
+_BASE=""
+if [ "${_jcwd#/}" != "$_jcwd" ] && [ -d "$_jcwd" ]; then _BASE=$_jcwd; fi
+if [ -z "$_BASE" ]; then _BASE=$(pwd 2>/dev/null) || _BASE=""; fi
+# The two machine-wide escapes (SHIPGATE_DISABLE, global enabled:false) still win over the target denies below:
+# a push whose repo cannot be named must not make the kill switch useless.
+_machine_off(){
+  if printf '%s' "${SHIPGATE_DISABLE:-}" | grep -qiE '^(1|true|yes|on)$'; then return 0; fi
+  if [ -n "$GCFG" ] && [ -f "$GCFG" ]; then
+    if [ "$(jq -r 'if .enabled == false then "false" else "x" end' "$GCFG" 2>/dev/null || echo x)" = "false" ]; then return 0; fi
+  fi
+  return 1; }
+_tgt_deny(){ if _machine_off; then exit 0; fi; deny "$1"; }
+# _join BASE PATH: an absolute PATH replaces BASE, a relative one is appended, an empty one changes nothing.
+_join(){ case "$2" in '') _J=$1 ;; /*) _J=$2 ;; *) _J="${1%/}/$2" ;; esac; }
+# Size gate (round 3). The parser reads about 1.3 microseconds per byte with macOS awk: a 2 MB command took ~3 s per
+# pass, and the hook runs up to three passes. A hook that times out (15 s) ALLOWS the push. So a command over 200 KB
+# (the limit the destination check below already uses) is denied before any pass, but only when it holds a cd word or
+# -C text (round 5): a plain push keeps main's behaviour (one parser pass, then the later 200 KB check).
+_cmd_bytes(){ local LC_ALL=C; printf '%s' "${#CMD}"; }
+# A cd word: cd at the start, or right after a space, tab, newline, ; & | ( or a quote/escape character (round 6: the
+# earlier bracket glob had an escaped ] and never matched a cd after a separator). Matching too much only gates earlier.
+case "$CMD" in
+  cd*|*" cd"*|*"${_TAB}cd"*|*"${_NL}cd"*|*";cd"*|*"&cd"*|*"|cd"*|*"(cd"*|*'"cd'*|*"'cd"*|*'\cd'*|*'`cd'*|*-C*)
+    _TB=$(_cmd_bytes 2>/dev/null) || _TB=""
+    case "$_TB" in ''|*[!0-9]*) _TB=999999999 ;; esac
+    if [ "$_TB" -gt 200000 ]; then
+      _tgt_deny "ship-gate: cannot tell which repo this push goes to (the command is too long to read in time: over 200 KB). Session folder: ${_BASE}. Target given: (none). Next step: run the push as its own short command."
+    fi ;;
+esac
+# The parser failing (awk missing or erroring) is a deny: falling back to the session folder judged the wrong repo.
+_TGT_OUT=""
+if _o=$(printf '%s' "$CMD" | awk -v mode=dir "$_AWK_PROG" 2>/dev/null); then _TGT_OUT=$_o
+else _tgt_deny "ship-gate: cannot tell which repo this push goes to (the command parser failed). Session folder: ${_BASE}. Target given: (none). Run it as \`git -C <repo path> push ...\` or \`cd <repo path> && git push ...\` with a plain path."; fi
+_TGT_SEEN=0; _TOP1=""; _PUSHDIR=""
+if [ -n "$_TGT_OUT" ]; then
+  _dir=$_BASE
+  set -f; _OIFS_T=$IFS; IFS=$'\n'
+  for _l in $_TGT_OUT; do
+    case "$_l" in
+      "BAD$_TAB"*)
+        _r=${_l#"BAD$_TAB"}; _given=${_r#*"$_TAB"}; _r=${_r%%"$_TAB"*}
+        _tgt_deny "ship-gate: cannot tell which repo this push goes to (${_r}). Session folder: ${_BASE}. Target given: ${_given:-(none)}. Run it as \`git -C <repo path> push ...\` or \`cd <repo path> && git push ...\` with a plain path." ;;
+      "CD$_TAB"*)
+        _join "$_dir" "${_l#"CD$_TAB"}"
+        # Resolve the way the shell's cd does (logical: x/.. drops x). A cd the hook cannot do (missing folder, no
+        # permission) is denied: with ; after it, bash would run the push in the folder before it.
+        if _o=$(CDPATH= cd -- "$_J" 2>/dev/null && pwd); then [ -z "$_o" ] || _J=$_o
+        else _tgt_deny "ship-gate: cannot enter the folder a cd in this command goes to: ${_J}. Session folder: ${_BASE}. Next step: check the path and its permissions, then run the push again."; fi
+        _dir=$_J ;;
+      "PUSH$_TAB"*)
+        _d=$_dir; _cs=${_l#"PUSH$_TAB"}
+        if [ -n "$_cs" ]; then IFS=$'\037'; for _c in $_cs; do _join "$_d" "$_c"; _d=$_J; done; IFS=$'\n'; fi
+        [ -d "$_d" ] || _tgt_deny "ship-gate: the folder this push runs in does not exist: ${_d}. Session folder: ${_BASE}. Next step: check the path, then run the push again."
+        ( cd -- "$_d" ) 2>/dev/null || _tgt_deny "ship-gate: cannot enter the folder this push runs in: ${_d}. Session folder: ${_BASE}. Next step: check the path and its permissions, then run the push again."
+        _top=$(git -C "$_d" rev-parse --show-toplevel 2>/dev/null) || _top=""
+        # A git folder with no work tree (inside .git, or a bare repo) is a repo whose settings cannot be read: deny.
+        # Only a folder where --git-dir itself fails is "not a repo".
+        if [ -z "$_top" ] && git -C "$_d" rev-parse --git-dir >/dev/null 2>&1; then
+          _tgt_deny "ship-gate: cannot tell which repo this push goes to (the folder is a git folder with no work tree: inside .git, or a bare repo). Session folder: ${_BASE}. Target given: ${_d}. Run it as \`git -C <repo path> push ...\` or \`cd <repo path> && git push ...\` with a plain path."
+        fi
+        if [ "$_TGT_SEEN" = 0 ]; then _TGT_SEEN=1; _TOP1=$_top; _PUSHDIR=$_d
+        elif [ "$_top" != "$_TOP1" ]; then
+          _tgt_deny "ship-gate: this command pushes from more than one repo (${_TOP1:-a folder that is not a repo} and ${_top:-a folder that is not a repo}). The gate checks one repo per push. Next step: run each push as its own command."
+        fi ;;
+    esac
+  done
+  IFS=$_OIFS_T; set +f
+fi
+
+
 # --- Self-contained config resolution: read .shipgate.json directly.
 # Precedence: .shipgate.json → env var → built-in default.
 # If .shipgate.json is absent or invalid JSON, fall through to env/default without crashing.
-REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || echo "")
+# v0.5.15: the repo is the one the push runs in (above), else the base folder. All later git calls use -C "$REPO_ROOT".
+if [ "$_TGT_SEEN" = 1 ]; then REPO_ROOT=$_TOP1; else REPO_ROOT=$(git -C "${_BASE:-.}" rev-parse --show-toplevel 2>/dev/null || echo ""); _PUSHDIR=${_BASE:-$PWD}; fi
 CFG="${REPO_ROOT:+$REPO_ROOT/.shipgate.json}"
 cfg_get(){
   [ -n "$REPO_ROOT" ] || { echo ""; return 0; }
@@ -166,217 +641,7 @@ if [ -z "${_t:-}" ] && [ -n "${SHIPGATE_TTL:-}" ]; then
   fi
 fi
 
-deny(){ jq -n --arg r "$1" '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'; exit 0; }
 
-# --- Command-position-aware "is this a git push?" detection (O(n)).
-# The old check grepped the WHOLE command for "git push", which (a) false-POSITIVES on
-# the substring inside a quoted string (a commit message, an echo) and (b) false-NEGATIVES
-# on "git -C <path> push" (no adjacent "git push"). Both are fixed here.
-#
-# A command is a git push when, in SOME command segment, the first word is `git`, then
-# zero or more git GLOBAL options, then `push` as the next word. We split the command into
-# segments and tokenize each, honoring single/double quotes so a separator or the word
-# `push` INSIDE quotes never counts.
-#
-# WHY AWK: the previous bash implementation walked the string with ${s:i:1} inside a for
-# loop. Indexed substring extraction in a loop is O(n^2) in bash — a 100k-char command took
-# ~100s. The hook times out at 15s and Claude treats a hook TIMEOUT as NON-BLOCKING, so a
-# padded command would evade the gate (FAIL-OPEN). awk processes input in C in a single
-# O(n) pass. We pass $CMD on STDIN (not -v, which has backslash-escaping pitfalls) and set
-# RS to a NUL-free control sentinel so awk reads the WHOLE input as ONE record — our state
-# machine handles embedded newlines itself (an UNQUOTED newline is a segment separator; a
-# QUOTED newline stays in the token). awk is POSIX-ubiquitous (macOS/Linux/WSL/git-bash).
-# PORTABILITY: escapes use OCTAL (\001 sentinel, \047 single-quote) — \xNN hex escapes are a
-# gawk/BWK extension that historical mawk (Debian/Ubuntu /usr/bin/awk) does NOT honor; octal
-# is POSIX and works on gawk, mawk, and BWK awk alike.
-#
-# DEPENDENCY/FAIL-CLOSED: if awk is missing or errors, we DO NOT silently treat the command
-# as "not a push" (that would be fail-OPEN). The pre-filter above already guarantees $CMD
-# contains "push", so on awk failure we fall through to the (fail-CLOSED) downstream marker
-# logic rather than allowing — i.e. "contains push, parse uncertain" => proceed to gate.
-
-# _awk_is_push: O(n) single-pass tokenizer/segmenter. Reads $CMD on stdin (one record).
-# Exit 0 if some segment is `git [globals...] push`; exit 1 otherwise.
-# Semantics mirror the old bash code exactly:
-#   - segment separators (UNQUOTED): ; & | newline  (& and | are the intentional safe
-#     superset of && and ||).
-#   - token separators (UNQUOTED): space and tab.
-#   - quote chars (' ") are RETAINED in the token; inside a quote, separators/whitespace
-#     and the word `push` do not split or terminate.
-#   - QUOTE FLAVORS (parity must match bash so a quoted mention cannot leak as a real push):
-#       * plain '...'  : backslash is LITERAL; the string ends at the next '.
-#       * "..."        : backslash escapes the next char; \" does NOT close (quote stays open).
-#       * $'...'       : bash ANSI-C quoting — backslash ESCAPES inside, so \' is a literal
-#                        apostrophe that does NOT close; the string ends at the next UNescaped
-#                        '. An odd number of \' flips quote parity in bash, so the machine must
-#                        model it or a `commit -m $'it\'s'` + push leaks as ALLOW (fail-open).
-#                        Modeled via the sqesc flag in the single-quote branch below.
-#       * $"..."       : locale double-quote — behaves like "..."; handled by the "-branch
-#                        (the bare $ is an ordinary in-token char; the following " opens it).
-#   - token0 must be literally `git` (quoted "git" keeps quotes and won't match).
-#   - skip globals: -C / -c / --git-dir / --work-tree / --namespace each consume the
-#     FOLLOWING token (space-separated value form); any other -… token (incl. --foo=bar
-#     and the =-forms like --git-dir=/p) skips itself only.
-#   - the next token after the globals must be literally `push`.
-_AWK_PROG='
-# Tokens are stored as (start,len) indices into the char array ch[] — NEVER as accumulated
-# strings. Accumulating a token via "tok = tok c" in the char loop is O(n^2) in BWK awk
-# (each concat re-copies the growing string); a single giant filler token would reopen the
-# timeout-padding fail-open. (start,len) bookkeeping is O(1) per char.
-function reset_seg() { ntok = 0; ts = 0; tl = 0; started = 0 }
-function end_tok() { if (started) { ntok++; tstart[ntok] = ts; tlen[ntok] = tl; started = 0 } }
-# tokval(k): materialize token k from ch[]. ONLY call after length-gating (k is short),
-# so we never build a huge string. O(len of token k).
-function tokval(k,   s, p, e) { s = ""; p = tstart[k]; e = p + tlen[k] - 1; for (; p <= e; p++) s = s ch[p]; return s }
-# tokeq(k, want): true iff token k equals literal `want`. Length-gate first (O(1)) so a
-# giant token short-circuits without materialization.
-function tokeq(k, want) { if (tlen[k] != length(want)) return 0; return tokval(k) == want }
-# is_assign(k): true iff token k is a shell env-assignment prefix: a valid shell NAME
-# (^[A-Za-z_][A-Za-z0-9_]*) immediately followed by the = sign. Scans ch[] directly from
-# the token start — O(token length), no materialization of a huge token. A token with no =
-# (e.g. a long filler) bails at the first non-name char, so the scan stays O(n) overall.
-# NOTE: comments here avoid a literal single-quote on purpose — _AWK_PROG is a bash
-# single-quoted string, so a stray apostrophe would terminate it and corrupt the program.
-function is_assign(k,   p, e, first, ci, c2) {
-  p = tstart[k]; e = p + tlen[k] - 1
-  if (p > e) return 0                 # empty token cannot be an assignment
-  for (ci = p; ci <= e; ci++) {
-    c2 = ch[ci]
-    if (c2 == "=") return (ci > p)    # = ends the name; assignment iff the name was non-empty
-    first = (ci == p)
-    if (first) {                      # first char: [A-Za-z_]
-      if (!((c2 >= "A" && c2 <= "Z") || (c2 >= "a" && c2 <= "z") || c2 == "_")) return 0
-    } else {                          # subsequent: [A-Za-z0-9_]
-      if (!((c2 >= "A" && c2 <= "Z") || (c2 >= "a" && c2 <= "z") || (c2 >= "0" && c2 <= "9") || c2 == "_")) return 0
-    }
-  }
-  return 0                            # reached end of token without an = sign => not an assignment
-}
-function seg_is_push(   j, cw) {
-  # Skip leading env-assignment tokens (VAR=value ...). Each is a SINGLE token; do NOT
-  # consume a following token. The first non-assignment token is the command word.
-  cw = 1
-  while (cw <= ntok && is_assign(cw)) cw++
-  if (cw > ntok) return 0             # nothing but assignments => not a command
-  if (!tokeq(cw, "git")) return 0     # command word must be literally git
-  j = cw + 1
-  while (j <= ntok) {
-    # value-taking globals (space-separated value form): skip the option AND its value.
-    if (tokeq(j, "-C") || tokeq(j, "-c") || tokeq(j, "--git-dir") || tokeq(j, "--work-tree") || tokeq(j, "--namespace")) { j += 2; continue }
-    # any other option token (incl. --foo=bar and =-forms like --git-dir=/p): skip itself.
-    # Only need the FIRST char — O(1), no materialization of a long flag value.
-    if (tlen[j] >= 1 && ch[tstart[j]] == "-") { j += 1; continue }
-    break
-  }
-  if (j <= ntok && tokeq(j, "push")) return 1
-  return 0
-}
-# scan(s): O(n) single-pass tokenizer/segmenter over the WHOLE reconstructed command buffer
-# s. Sets the global `found` to 1 if some segment is `git [globals...] push`. Returns early
-# once found. Pulled into a function (was inline in the main rule) because F3 moves the scan
-# to END over a reconstructed buffer rather than over a single RS-delimited record.
-#
-# PERF: split the buffer into a per-character array ONCE (split is O(n)), then index the
-# array (O(1) per access). We must NOT call substr(s,i,1) inside the loop — in BWK awk
-# (macOS /usr/bin/awk) substr re-walks from the start each call, which is O(n^2). split is
-# linear, and we track token boundaries (not strings) so the whole pass is O(n).
-function scan(s,   q, esc, sqesc, n, i, c) {
-  q = ""          # current open quote char ("" = none; "\047" = single; "\"" = double)
-  esc = 0         # escaped flag: previous char was an active backslash escape
-  sqesc = 0       # 1 iff the open single-quote was opened via dollar+\047 (bash ANSI-C
-                  # quoting, which HONORS backslash escapes); 0 for a PLAIN single-quote
-                  # (backslash literal). NOTE: comments here must NOT contain a literal
-                  # single-quote char — _AWK_PROG is a bash single-quoted string; a stray
-                  # one would terminate it. Use the word or \047 instead.
-  reset_seg()
-  n = split(s, ch, "")
-  for (i = 1; i <= n; i++) {
-    c = ch[i]
-    # Backslash-escape parity (mirror bash). When set, THIS char is an ordinary in-token
-    # char with NO special role (not quote/separator/whitespace); clear the flag. The
-    # backslash that set it was itself an in-token char (handled below where esc is SET),
-    # so the token is already started — just extend it.
-    if (esc) {
-      tl++                         # token already started by the backslash; extend it
-      esc = 0
-    } else if (q == "\047") {      # \047 = single quote (octal, POSIX).
-      # PLAIN single-quote (sqesc==0): backslash is LITERAL; only \047 closes.
-      # ANSI-C dollar+\047 (sqesc==1): backslash ESCAPES the next char (so a \047 right after
-      #   a backslash does NOT close, mirroring bash); an UNescaped \047 closes and clears
-      #   sqesc. (No literal single-quote in these comments on purpose — see note above.)
-      tl++
-      if (sqesc && c == "\\") esc = 1             # ANSI-C: backslash escapes next; \\047 stays in-token
-      else if (c == "\047") { q = ""; sqesc = 0 } # unescaped \047 closes (both plain and ANSI-C)
-    } else if (q == "\"") {        # double quote: backslash escapes next; " closes; else in-token
-      tl++
-      if (c == "\\") esc = 1       # \\ literal, \" does NOT close — keeps quote parity
-      else if (c == "\"") q = ""
-    } else if (c == "\\") {        # unquoted backslash: escapes next char (\;, \ , \" are literal)
-      if (!started) { ts = i; tl = 0; started = 1 }
-      tl++
-      esc = 1
-    } else if (c == "$" && i < n && ch[i+1] == "\047") {  # unquoted dollar+\047 : ANSI-C string.
-      # O(1) lookahead (ch[i+1], guarded by i<n so no out-of-bounds; an out-of-range index
-      # would just read empty and not match). Consume BOTH the dollar and the opening \047 as
-      # in-token chars, then enter single-quote state with escapes HONORED (sqesc=1). i++ steps
-      # past the \047. dollar+doublequote (locale string) is NOT matched here: a bare dollar
-      # falls through to the ordinary-in-token case and the following doublequote opens a
-      # normal double-quote via the branch above — so dollar+doublequote stays correct.
-      if (!started) { ts = i; tl = 0; started = 1 }
-      tl++          # the dollar
-      tl++          # the opening \047 (we consume i+1 here)
-      i++           # advance past the \047 so the loop does not re-read it
-      q = "\047"
-      sqesc = 1
-    } else if (c == "\047" || c == "\"") {   # unquoted quote: open quote, char is in-token
-      q = c
-      if (!started) { ts = i; tl = 0; started = 1 }
-      tl++
-    } else if (c == ";" || c == "&" || c == "|" || c == "\n" || c == "(" || c == ")") {
-      # unquoted segment separator. ( and ) are shell metacharacters that ALWAYS separate
-      # commands (subshell grouping), so `(git push)` / `(cd x && git push)` end a segment at
-      # the paren — without this, `push` glued to `)` (token `push)` != `push`) and the gate
-      # missed (fail-open). A QUOTED paren never reaches here (it is consumed by the quote
-      # branches above), so `echo "(git push)"` stays a single echo segment (no false positive).
-      end_tok()
-      if (seg_is_push()) { found = 1; return }
-      reset_seg()
-    } else if (c == " " || c == "\t") {       # unquoted token separator
-      end_tok()
-    } else {                       # ordinary in-token char (incl. any control byte such as
-      if (!started) { ts = i; tl = 0; started = 1 }   # 0x01 SOH — see F3 below; it does not
-      tl++                                            # split, it is just token data)
-    }
-  }
-  # A trailing backslash at end-of-input leaves esc=1 with no next char: the backslash was
-  # already counted as an in-token char above, so the token simply ends below. No crash.
-  end_tok()
-  if (seg_is_push()) found = 1
-}
-{
-  # F3 FIX — read the ENTIRE stdin as ONE buffer regardless of content. The old code set
-  # RS="\001" assuming 0x01 never appears in a command; false — a SOH can ride through the JSON
-  # envelope as a literal byte and SPLIT the single record into many, resetting quote state
-  # mid-string (parity scramble => fail-open). Here RS is the DEFAULT (newline): each input
-  # line is a record, and we reconstruct the original command by re-joining records with "\n"
-  # (NR>1 ? "\n" : "" puts the separators back exactly). Any control byte (incl. 0x01) is now
-  # ordinary record DATA and reaches the state machine as an in-token char; real embedded
-  # newlines are restored and the state machine still treats an UNQUOTED one as a separator.
-  buf = buf (NR > 1 ? "\n" : "") $0
-}
-END {
-  # F1 FIX — remove backslash-newline LINE CONTINUATIONS before tokenizing. In bash a
-  # backslash immediately followed by a newline is removed and the surrounding text joined
-  # (`git \<NL>push` == `git push`; `gi\<NL>t push` == `git push`). Doing this string-level on
-  # the whole buffer mirrors bash and is the single place the join can happen. SAFE inside
-  # single-quotes (where bash keeps \<NL> literal): removal only SHORTENS inert quoted DATA —
-  # the single-quote bytes (0x27) are never a backslash or newline, so quote boundaries are
-  # untouched; it cannot forge or hide an unquoted push. O(n): one linear gsub pass.
-  gsub(/\\\n/, "", buf)
-  scan(buf)
-  exit (found ? 0 : 1)
-}
-'
 
 # is_git_push -> exit 0 if $CMD contains a git push in any command segment.
 # Fail-closed on awk error/absence: $CMD is already known to contain "push" (pre-filter),
@@ -407,7 +672,7 @@ is_git_push || exit 0
 # protected. An explicit push of a NON-protected branch while checked out on a protected branch is
 # conservatively gated via the CUR fallback — the safe over-gate direction (a backup push is best done
 # from the branch itself, or via an escape hatch). Branch names are ERE-escaped so metachars match literally.
-CUR=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
+CUR=$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")   # v0.5.15: anchored to the pushed repo
 TARGET=""; _cur_protected=""
 while IFS= read -r B; do
   [ -n "$B" ] || continue
@@ -730,7 +995,7 @@ if [ "$_HAS_ORIGIN" = 1 ] || [ -z "$_REMS" ]; then
     if [ "$_d" = origin ]; then
       [ "$_HAS_ORIGIN" = 1 ] && continue
       # No remotes at all: git refuses "origin" unless it resolves as a path or through a url.*.insteadOf rewrite.
-      if [ ! -e "$REPO_ROOT/origin" ] && [ ! -e "$PWD/origin" ] \
+      if [ ! -e "$REPO_ROOT/origin" ] && [ ! -e "$_PUSHDIR/origin" ] \
          && ! git -C "$REPO_ROOT" config --get-regexp '^url\..*\.(push)?insteadof$' 2>/dev/null | grep -qE '[[:space:]]origin$'; then
         continue
       fi

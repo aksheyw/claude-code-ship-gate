@@ -5,6 +5,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.5.15] - 2026-12-05
+
+### Fixed
+- **The push check judges the repo being pushed.** It used to judge every push by the folder the session stood in.
+  So `git -C <repo> push` or `cd <repo> && git push` was checked against the wrong repo. A gated repo pushed from
+  an ungated folder went through unchecked. A feature-branch push of another repo, from a session on main, was
+  blocked. The check now follows the `cd` and `-C` in the command and reads the target repo's settings, branch and
+  pass. A push whose folder cannot be known for sure (a `$VAR` path, `pushd`, `--git-dir`, a `cd` inside
+  parentheses, and similar) is blocked with a message that names both folders and says how to rerun it.
+  A push into a folder that does not exist, or one command that pushes two different repos, is blocked too.
+  `SHIPGATE_DISABLE=1` and a global `enabled:false` still switch all of this off.
+
+---
+
 ## [0.5.14] - 2026-12-05
 
 ### Changed
